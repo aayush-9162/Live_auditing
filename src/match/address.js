@@ -88,6 +88,9 @@ function canonicalTokens(input, { directionals = true } = {}) {
   let s = String(input).toLowerCase();
   // strip punctuation except the # used in unit numbers
   s = s.replace(/[.,]/g, ' ');
+  // A numbered highway is written many ways — "SC-11", "NC 191", "US Hwy 25",
+  // "Highway 11". They all come down to "hwy" and the number.
+  s = s.replace(/\b(?:us|nc|sc|tn|ga|va)[\s-]*(?:hwy|highway)?[\s-]*(\d{1,4})\b/g, 'hwy $1');
   s = s.replace(/#/g, ' # ');
   s = s.replace(/\s+/g, ' ').trim();
   if (!s) return [];

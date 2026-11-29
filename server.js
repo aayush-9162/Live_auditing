@@ -88,6 +88,57 @@ async function findReturnsFor(rec, sameDay, date, folder) {
   return found.sort((a, b) => String(a.date).localeCompare(String(b.date)) || a.id - b.id);
 }
 
+// Several tickets as the one sale RV made of them. Lines and money are added
+// up; who the customer is stays as written on the ticket being audited; the
+// delivery details come from the largest ticket, which is the one the smaller
+// ones are added to.
+function combineTickets(own, others) {
+  const all = [own, ...others];
+  const main = all.slice().sort((a, b) => b.totals.total - a.totals.total)[0];
+  const add = (pick) => Math.round(all.reduce((a, n) => a + (Number(pick(n)) || 0), 0) * 100) / 100;
+
+  // Package keys ("bedroom") repeat from ticket to ticket, so the added
+  // tickets' are tagged to keep each package with its own lines.
+  const tag = (n, key) => (key && n !== own ? `${key}#${n.id}` : key);
+  const items = [];
+  const byId = new Map();
+  for (const n of all) {
+    for (const it of n.items || []) {
+      const id = String(it.itemId || '').trim().replace(/^0+(?=\d)/, '');
+      const line = { ...it, packageKey: tag(n, it.packageKey) };
+      // RV lists a repeated stock item as one quantity; mirror that.
+      if (/^\d+$/.test(id) && byId.has(id) && !line.packageKey && !byId.get(id).packageKey) {
+        byId.get(id).qty = (Number(byId.get(id).qty) || 0) + (Number(it.qty) || 0);
+        continue;
+      }
+      items.push(line);
+      if (/^\d+$/.test(id)) byId.set(id, line);
+    }
+  }
+
+  return {
+    ...own,
+    items,
+    packages: all.flatMap((n) => (n.packages || []).map((p) => ({ ...p, key: tag(n, p.key) }))),
+    totals: {
+      ...main.totals,
+      subtotal: add((n) => n.totals.subtotal),
+      tax: add((n) => n.totals.tax),
+      total: add((n) => n.totals.total),
+      amountPaid: add((n) => n.totals.amountPaid),
+      balanceDue: add((n) => n.totals.balanceDue),
+    },
+    fees: {
+      deliveryCharge: add((n) => n.fees.deliveryCharge),
+      carePlanCharge: add((n) => n.fees.carePlanCharge),
+    },
+    dates: main.dates,
+    noTaxSale: all.some((n) => n.noTaxSale),
+    notes: all.map((n) => n.notes).filter(Boolean).join('\n'),
+    combinedWith: others.map((n) => ({ id: n.id, total: n.totals.total })),
+  };
+}
+
 // Is this RV sale the one the ticket was written for? Used only to choose
 // between several sales on file for the same customer. A sale ticket's sale
 // has the ticket's total; a return ticket's is either the sale it names or a
@@ -413,7 +464,7 @@ app.get('/api/audit', async (req, res) => {
     );
     if (!rec) return res.status(404).json({ error: 'invoice not found in JSON source' });
 
-    const jsonNorm = normalizeInvoice(rec);
+    let jsonNorm = normalizeInvoice(rec);
     const lookupName = jsonNorm.customer.name;
 
     let file;
@@ -479,6 +530,47 @@ app.get('/api/audit', async (req, res) => {
       const better = others.find((o) => saleFitsTicket(o.sale, jsonNorm, originalRec))
         || (!sameDay(sale) ? others.find((o) => sameDay(o.sale)) : null);
       if (better) { file = better.file; sale = better.sale; }
+    }
+
+    // A sale found only on a weak name match (a shared surname, one letter
+    // out) has to show it is this customer: the address or a phone number
+    // must agree. Otherwise it is somebody else's sale, and saying "not
+    // found" is the honest answer.
+    if (file.weakMatch) {
+      const fit = scoreSaleMatch(sale.header, jsonNorm);
+      if (!fit.addressOk && !fit.phoneOk) {
+        return res.json({
+          ok: false,
+          date,
+          stage: 'drive-search',
+          lookupName,
+          error: `No "${lookupName} SALES EDIT.pdf" found on Google Drive. The closest name on file, "${String(file.folderName || file.name).trim()}", is a different customer.`,
+          json: jsonNorm,
+        });
+      }
+    }
+
+    // Two tickets written for one customer on the same day are sometimes put
+    // through RV as a single sale ("please combine this ticket with the
+    // previous ticket wrote today"). Neither ticket matches that sale alone;
+    // together they should. When this ticket's total isn't the sale's but it
+    // and the customer's other tickets of the day add up to it, audit them
+    // as one.
+    if (!jsonNorm.isReturn && !saleFitsTicket(sale, jsonNorm)) {
+      const rvTotal = Number(sale.header.SaleTotalAmt) || 0;
+      const siblings = (archive.data || [])
+        .filter((r) => r.id !== rec.id
+          && !SKIP_INVOICE_TYPES.has(String(r.invoice_type || '').toUpperCase())
+          && String(r.transaction_mode || '').toUpperCase() !== 'RETURN')
+        .map((r) => normalizeInvoice(r))
+        .filter((n) => namesLooseMatch(n.customer.name, jsonNorm.customer.name));
+      const addsUp = (group) => Math.abs(
+        jsonNorm.totals.total + group.reduce((a, n) => a + n.totals.total, 0) - rvTotal,
+      ) < 0.02;
+      const group = (siblings.length && addsUp(siblings))
+        ? siblings
+        : (siblings.map((s) => [s]).find(addsUp) || null);
+      if (group) jsonNorm = combineTickets(jsonNorm, group);
     }
 
     const header = sale.header;

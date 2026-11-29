@@ -709,18 +709,30 @@ function linkPackageMembers(rows) {
 // The date must follow the keyword directly, separated only by punctuation
 // and filler words ("date", "on", "scheduled for", ...), so an unrelated date
 // elsewhere in the remarks is never mistaken for the pickup date.
+//
+// The year is often left off ("Pickup Date 11/29"). It is then the year of
+// the sale — or the one after, for a sale late in the year collected early in
+// the next. A bare "12.50" could as easily be money, so a date without a year
+// has to be written with a slash or a dash.
 const REMARKS_DATE_RE = new RegExp(
   '\\b(?:pick\\s*-?\\s*up|delivery)\\b' +
   '(?:[\\s\\-:.,]|\\b(?:date|on|for|by|is|at|will|be|scheduled|set)\\b)*' +
-  '(\\d{1,2})[-/.](\\d{1,2})[-/.](\\d{4}|\\d{2})(?!\\d)',
+  '(\\d{1,2})([-/.])(\\d{1,2})(?:[-/.](\\d{4}|\\d{2}))?(?!\\d)',
   'gi',
 );
 
-function pickupDateFromRemarks(text) {
+function pickupDateFromRemarks(text, saleDate = '') {
+  const sale = /^(\d{1,2})\/\d{1,2}\/(\d{4})$/.exec(String(saleDate || '').trim());
   for (const m of String(text || '').matchAll(REMARKS_DATE_RE)) {
-    const [, mm, dd, yy] = m;
+    const [, mm, sep, dd, yy] = m;
     if (Number(mm) < 1 || Number(mm) > 12 || Number(dd) < 1 || Number(dd) > 31) continue;
-    const year = yy.length === 2 ? `20${yy}` : yy;
+    let year;
+    if (yy) {
+      year = yy.length === 2 ? `20${yy}` : yy;
+    } else {
+      if (sep === '.' || !sale) continue;
+      year = String(Number(sale[2]) + (Number(mm) < Number(sale[1]) ? 1 : 0));
+    }
     return `${year}-${mm.padStart(2, '0')}-${dd.padStart(2, '0')}`;
   }
   return '';
@@ -785,7 +797,7 @@ function buildRows({ customer, info, items, totals, salesperson, remarks, cashBr
     cust_phone_no_2: customer.phones.home,
 
     // A pickup date RV only recorded in the remarks (see above).
-    __pickup_date:      pickupDateFromRemarks(remarks.join(' ')),
+    __pickup_date:      pickupDateFromRemarks(remarks.join(' '), clean(info['SALE DATE:'])),
     __ship_date_field:  shipDate,
     __deliver_label:    deliverLabel,
     __terms_label:      termsLabel,

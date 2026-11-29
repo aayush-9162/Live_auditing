@@ -322,7 +322,12 @@ function surnameOnlyCandidates(items, customerName) {
   const want = nameTokens(customerName);
   const last = want[want.length - 1];
   if (!last || last.length < 3) return [];
-  const hits = items.filter((f) => new Set(nameTokens(f.name)).has(last));
+  // It has to be the other person's surname too, not their first name:
+  // "Barbara Howard" is not "1315570 HOWARD MCGILLIN".
+  const hits = items.filter((f) => {
+    const words = nameTokens(f.name).filter((t) => !/^\d+$/.test(t));
+    return words.indexOf(last) > 0;
+  });
   return hits.length === 1 ? hits : [];
 }
 
@@ -455,11 +460,13 @@ async function findInDayFolder(customerName, store, date, opts = {}) {
 async function salesInFolder(container, customerName, opts = {}, tag = {}) {
   const kids = await listChildren(container.id, opts);
   const mode = opts.match || 'any';
+  // Marked so the audit can insist a weakly matched sale proves itself.
+  const marked = mode === 'weak' ? { ...tag, weakMatch: true } : tag;
 
   const loose = pickCandidates(salesEditPdfs(kids, customerName), customerName, mode)[0];
-  if (loose) return { ...loose, folderName: container.name, ...tag };
+  if (loose) return { ...loose, folderName: container.name, ...marked };
 
-  return firstWithAlternates(pickCandidates(kids.filter(isDir), customerName, mode), customerName, opts, tag);
+  return firstWithAlternates(pickCandidates(kids.filter(isDir), customerName, mode), customerName, opts, marked);
 }
 
 async function firstWithAlternates(saleFolders, customerName, opts, tag = {}) {
@@ -513,7 +520,8 @@ async function findViaFolder(customerName, opts = {}) {
       console.warn(`sales-edit: could not list root ${root}: ${e.message}`);
     }
   }
-  return firstWithAlternates(pickCandidates(folders, customerName, opts.match || 'any'), customerName, opts);
+  return firstWithAlternates(pickCandidates(folders, customerName, opts.match || 'any'), customerName, opts,
+    opts.match === 'weak' ? { weakMatch: true } : {});
 }
 
 // Pull the RV sale number out of a folder name like "1309070 JEFF GIUNTA" or

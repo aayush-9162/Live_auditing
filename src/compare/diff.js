@@ -35,11 +35,22 @@ function pushDiff(out, group, field, jsonVal, mssqlVal) {
   });
 }
 
+// RV's email field holds 35 characters, so a longer address is stored cut
+// short ("melyssa.phillips@gerbercollision.co"). A full-length RV value that
+// the Ticket's address starts with is that address.
+const RV_EMAIL_WIDTH = 35;
+function emailsAgree(ticket, rv) {
+  if (eqStr(ticket, rv)) return true;
+  const t = String(ticket || '').toLowerCase().trim();
+  const r = String(rv || '').toLowerCase().trim();
+  return r.length >= RV_EMAIL_WIDTH && t.length > r.length && t.startsWith(r);
+}
+
 function diffCustomer(a, b, out) {
   if (!namesMatch(a.name, b.name)) pushDiff(out, 'customer', 'name', a.name, b.name);
   if (!eqStr(a.cell, b.cell))      pushDiff(out, 'customer', 'cell', a.cell, b.cell);
   if (!eqStr(a.home, b.home))      pushDiff(out, 'customer', 'home', a.home, b.home);
-  if (!eqStr(a.email, b.email))    pushDiff(out, 'customer', 'email', a.email, b.email);
+  if (!emailsAgree(a.email, b.email)) pushDiff(out, 'customer', 'email', a.email, b.email);
 
   diffAddressBlock(a.billing  || {}, b.billing  || {}, 'billing',  out);
   diffAddressBlock(a.delivery || {}, b.delivery || {}, 'delivery', out);
@@ -148,7 +159,33 @@ function softTextEqual(a, b) {
   const na = norm(a);
   const nb = norm(b);
   if (!na || !nb) return na === nb;
-  return na === nb || na.includes(nb) || nb.includes(na);
+  return na === nb || na.includes(nb) || nb.includes(na) || abbreviates(na, nb) || abbreviates(nb, na);
+}
+
+// RV's description holds 35 characters, so a long one is typed in shorthand:
+// "LADDER BCK SWI COUNTER HEIGHT CHAIR" for "MAGNOLIA MANOR LADDER BACK SWIVEL
+// COUNTER HEIGHT CHAIR". True when every word of `short` is a word of `long`
+// or a shortening of one — same first letter, its letters in order — taken
+// left to right. Needs three words, so a two-word description can't pass as
+// a shortening of something unrelated.
+function abbreviates(short, long) {
+  const sw = short.split(' ').filter(Boolean);
+  const lw = long.split(' ').filter(Boolean);
+  if (sw.length < 3 || sw.length > lw.length) return false;
+  const shortens = (s, l) => {
+    if (s === l) return true;
+    if (s.length < 2 || s[0] !== l[0] || s.length > l.length) return false;
+    let i = 0;
+    for (const ch of l) if (ch === s[i]) i++;
+    return i === s.length;
+  };
+  let at = 0;
+  for (const s of sw) {
+    while (at < lw.length && !shortens(s, lw[at])) at++;
+    if (at >= lw.length) return false;
+    at++;
+  }
+  return true;
 }
 
 // Grade may be parsed as "GC" in MSSQL (G is a section/group prefix) while
@@ -289,7 +326,16 @@ function diffItems(jsonItems, mssqlItems, out, link = null) {
       // text run together sits inside RV's, every word of it is there.
       const ticketRun = [j.sku, j.cover].filter(Boolean).join('').toLowerCase().replace(/[^a-z0-9]/g, '');
       const textOnRv = Boolean(ticketRun) && rvRun.includes(ticketRun);
-      const missing = (textOnRv ? [] : productBag(j.sku, j.cover).filter((w) => !onRv(w)))
+      // RV writes a two-word cover as a six-letter code, three letters from
+      // each word: "REMI HAZE" is "REMHAZ". A cover spelled out on the Ticket
+      // is on RV if that code is.
+      const coverWords = productBag(j.cover).length > 1
+        ? String(j.cover || '').toLowerCase().split(/[^a-z0-9]+/).filter(Boolean)
+        : [];
+      const coverCode = coverWords.map((w) => w.slice(0, 3)).join('');
+      const coverOnRv = coverCode.length >= 6 && rvWords.includes(coverCode);
+      const said = productBag(j.sku).concat(coverOnRv ? [] : productBag(j.cover));
+      const missing = (textOnRv ? [] : said.filter((w) => !onRv(w)))
         .concat(productBag(j.grade).filter((g) => !gradeOnRv(g)));
       if (missing.length) {
         pushDiff(out, 'items', `${label}/sku+cover`,
@@ -414,6 +460,11 @@ function linkTicketPackageLines(jsonInvoice, mssqlRecord, out) {
     if (!members.length && ticketPackages.some((p) => eqNum(p.price, pkg.price))) continue;
 
     const pieceWords = new Set(productBag(...members.flatMap((m) => [m.ven, m.sku, m.cover, m.grade])));
+    // RV's own text can run words together ("B697 31PORTER RUSTIC BROWN"),
+    // so a word also counts when it sits inside the pieces' text as a whole.
+    const pieceRun = members.flatMap((m) => [m.ven, m.sku, m.cover, m.grade]).filter(Boolean)
+      .join('').toLowerCase().replace(/[^a-z0-9]/g, '');
+    const inPieces = (w) => pieceWords.has(w) || (w.length >= 3 && pieceRun.includes(w));
     let best = null;
     for (const line of jsonItems) {
       if (takenLines.has(line) || line.packageKey) continue;
@@ -421,7 +472,7 @@ function linkTicketPackageLines(jsonInvoice, mssqlRecord, out) {
       if (id && rvItemIds.has(id)) continue;   // RV sells it as an ordinary line
       const words = productBag(line.sku, line.cover, line.grade);
       const coverage = (words.length && pieceWords.size)
-        ? words.filter((w) => pieceWords.has(w)).length / words.length
+        ? words.filter(inPieces).length / words.length
         : 0;
       const priceOk = eqNum(line.extendedPrice, pkg.price);
       if (coverage < 0.6 && !priceOk) continue;
@@ -629,7 +680,12 @@ function diffPackages(jsonPackages, mssqlPackages, out, link = null, mssqlItems 
       markDiff();
     }
     if (pkg.itemIds && match.itemIds && match.itemIds.length) {
-      const missing = [...ids(pkg)].filter((id) => !ids(match).has(id));
+      // RV works out a package's lines from the prices that add up to it, so
+      // a line the Ticket put in the package at no charge can't show as one
+      // of them. If RV has that line on the sale at 0.00, it is accounted for.
+      const freeOnRv = (id) => (mssqlItems || []).some((m) => normalizeItemId(m.itemId) === id
+        && !m.packageKey && !(Number(m.extendedPrice) || 0));
+      const missing = [...ids(pkg)].filter((id) => !ids(match).has(id) && !freeOnRv(id));
       const extra   = [...ids(match)].filter((id) => !ids(pkg).has(id));
       if (missing.length || extra.length) {
         pushDiff(out, 'packages', `${label}/items`,

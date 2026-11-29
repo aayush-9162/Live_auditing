@@ -471,6 +471,12 @@ function renderAudit(data) {
     }
   }
 
+  // RV put this ticket and another of the customer's through as one sale.
+  const combined = (json.combinedWith || []);
+  const combinedBanner = combined.length
+    ? `<div class="banner" style="margin-bottom:14px;background:var(--surface);border-color:var(--border-soft);"><b>Combined in RV.</b> RV has this ticket and ${combined.map((c) => `ticket <code>#${esc(c.id)}</code> ($${num(c.total)})`).join(' and ')} on one sale, so they are audited together. The items and totals on the Ticket side are the tickets added up; the customer details are this ticket's own.</div>`
+    : '';
+
   const viaBanner = (data.deliveryViaLabel && data.deliveryViaMapped === false)
     ? `<div class="banner warn" style="margin-bottom:14px;"><b>Unrecognised delivery route.</b> The PDF says <code>${esc(data.deliveryViaLabel)}</code>, which doesn't map to a known RV DeliveryVia code — it is being compared as-is. Add it to <code>RV_DELIVERY_VIA_MAP</code> in <code>.env</code> to fix the comparison.</div>`
     : '';
@@ -496,6 +502,7 @@ function renderAudit(data) {
     ${fuzzyBanner}
     ${uploadBanner}
     ${folderBanner}
+    ${combinedBanner}
     ${laterReturnBanner}
     ${printsBanner}
     ${receiptBanner}
