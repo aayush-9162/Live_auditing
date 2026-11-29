@@ -69,8 +69,20 @@ async function init() {
     applySidebar(next);
   });
 
+  // A link can name the day and the ticket to open ("/?date=2026-11-28&
+  // invoice=6863") — the day report links back to a sale this way.
+  const linked = new URLSearchParams(window.location.search);
+  const linkedDate = /^\d{4}-\d{2}-\d{2}$/.test(linked.get('date') || '') ? linked.get('date') : '';
+  const linkedInvoice = Number(linked.get('invoice')) || null;
+
   const dateInput = $('#date');
+  if (dateInput && linkedDate) dateInput.value = linkedDate;
   if (dateInput && !dateInput.value) dateInput.value = todayISO();
+
+  const reportBtn = document.getElementById('reportBtn');
+  if (reportBtn) reportBtn.addEventListener('click', () => {
+    window.open(`/report.html?date=${encodeURIComponent($('#date').value)}`, '_blank', 'noopener');
+  });
 
   const health = await getJSON('/api/health').catch(() => ({ mode: '?' }));
   $('#mode').textContent = `mode: ${health.mode}`;
@@ -104,7 +116,11 @@ async function init() {
     });
   });
 
-  loadInvoices();
+  await loadInvoices();
+  if (linkedInvoice) {
+    const el = document.querySelector(`.invoice-item[data-id="${linkedInvoice}"]`);
+    if (el) { el.scrollIntoView({ block: 'center' }); audit(linkedInvoice, el); }
+  }
 }
 
 let currentInvoices = [];

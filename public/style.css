@@ -428,7 +428,18 @@ body.sidebar-collapsed .sidebar-scroll-buttons { display: none; }
 .content::-webkit-scrollbar-thumb:hover { background: var(--primary); }
 * { scrollbar-color: var(--scroll-thumb) var(--bg-soft); scrollbar-width: auto; }
 
-.result-empty { display: grid; place-items: center; height: 100%; }
+/* Top-right bar of the main panel: the day report lives here. */
+.topbar { display: flex; justify-content: flex-end; margin: -12px 0 14px; }
+.report-btn {
+  background: var(--surface);
+  color: var(--text);
+  border: 1px solid var(--border);
+  font-weight: 600;
+  gap: 6px;
+}
+.report-btn:hover { background: var(--surface-hover); border-color: var(--primary); }
+
+.result-empty { display: grid; place-items: center; height: calc(100% - 52px); }
 .empty-state { text-align: center; max-width: 360px; color: var(--text-soft); }
 .empty-state .empty-icon {
   font-size: 48px;

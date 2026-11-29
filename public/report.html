@@ -1,0 +1,115 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Audit Report</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="/style.css" />
+  <style>
+    /* The main app locks the page to the viewport; a report scrolls. */
+    body.report-page { display: block; overflow: auto; height: auto; padding: 22px 26px 60px; }
+
+    .rp-head { display: flex; align-items: center; justify-content: space-between; gap: 16px; flex-wrap: wrap; margin-bottom: 16px; }
+    .rp-title h1 { font-size: 20px; font-weight: 600; }
+    .rp-title p { color: var(--text-mute); font-size: 12.5px; margin-top: 2px; }
+    .rp-controls { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+    .rp-controls input[type="date"] { width: 170px; }
+    .rp-controls .store-filter { margin: 0; width: 250px; }
+    .rp-check { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; color: var(--text-soft); cursor: pointer; user-select: none; }
+    .rp-check input { width: 15px; height: 15px; accent-color: var(--primary); }
+
+    .rp-summary { display: flex; gap: 10px; flex-wrap: wrap; margin-bottom: 14px; }
+    .rp-stat { background: var(--surface); border: 1px solid var(--border-soft); border-radius: var(--radius-sm); padding: 8px 14px; min-width: 120px; }
+    .rp-stat .n { font-size: 20px; font-weight: 600; font-variant-numeric: tabular-nums; }
+    .rp-stat .l { font-size: 11px; letter-spacing: 0.04em; text-transform: uppercase; color: var(--text-mute); }
+    .rp-stat.ok .n { color: var(--green); }
+    .rp-stat.bad .n { color: var(--red); }
+    .rp-stat.warn .n { color: var(--amber); }
+    .rp-progress { color: var(--text-mute); font-size: 12.5px; align-self: center; }
+
+    .rp-legend { color: var(--text-mute); font-size: 12px; margin-bottom: 10px; }
+    .rp-legend b { font-weight: 600; }
+
+    .rp-wrap { border: 1px solid var(--border-soft); border-radius: var(--radius); overflow: auto; max-height: calc(100vh - 250px); background: var(--surface); }
+    table.rp { border-collapse: separate; border-spacing: 0; width: 100%; font-size: 12.5px; }
+    table.rp th, table.rp td { padding: 7px 8px; text-align: center; white-space: nowrap; border-bottom: 1px solid var(--border-soft); }
+    table.rp thead th { position: sticky; top: 0; z-index: 3; background: var(--surface-2); color: var(--text-mute); font-weight: 600; font-size: 11px; letter-spacing: 0.03em; text-transform: uppercase; }
+    table.rp thead tr.groups th { top: 0; height: 27px; border-bottom: 0; color: var(--text-soft); }
+    table.rp thead tr.cols th { top: 27px; }
+    table.rp th.g-start, table.rp td.g-start { border-left: 1px solid var(--border-soft); }
+
+    /* Sale number and customer stay put while the fields scroll sideways. */
+    table.rp .pin1, table.rp .pin2 { position: sticky; z-index: 2; background: var(--surface); text-align: left; }
+    table.rp .pin1 { left: 0; min-width: 96px; }
+    table.rp .pin2 { left: 96px; min-width: 210px; max-width: 260px; overflow: hidden; text-overflow: ellipsis; border-right: 1px solid var(--border-soft); }
+    table.rp thead .pin1, table.rp thead .pin2 { z-index: 4; background: var(--surface-2); }
+
+    table.rp tbody tr.row { cursor: pointer; }
+    table.rp tbody tr.row:hover td { background: var(--surface-hover); }
+    table.rp tbody tr.row.open td { background: var(--surface-2); }
+    .rp-sale { font-family: 'JetBrains Mono', monospace; font-weight: 500; }
+    .rp-sale.bad { color: var(--red); }
+    .rp-cust { font-weight: 500; }
+    .rp-sub { color: var(--text-mute); font-size: 11px; }
+
+    .rp-yes { color: var(--green); font-weight: 700; }
+    .rp-no  { color: var(--red); font-weight: 700; background: var(--red-soft); border-radius: 5px; padding: 1px 7px; display: inline-block; }
+    .rp-na  { color: var(--text-mute); }
+    .rp-wait { color: var(--text-mute); }
+    td.rp-msg { text-align: left; color: var(--amber); font-style: italic; }
+    .rp-count { font-weight: 600; font-variant-numeric: tabular-nums; }
+    .rp-count.bad { color: var(--red); }
+    .rp-count.ok { color: var(--green); }
+
+    tr.detail td { text-align: left; white-space: normal; background: var(--bg); padding: 10px 14px 14px; }
+    .rp-detail-head { display: flex; align-items: center; gap: 12px; margin-bottom: 8px; color: var(--text-soft); font-size: 12.5px; }
+    table.rp-diffs { border-collapse: collapse; font-size: 12.5px; }
+    table.rp-diffs th, table.rp-diffs td { text-align: left; padding: 4px 16px 4px 0; border: 0; white-space: normal; vertical-align: top; }
+    table.rp-diffs th { color: var(--text-mute); font-size: 11px; text-transform: uppercase; letter-spacing: 0.03em; position: static; background: none; }
+    table.rp-diffs td.rv { color: var(--amber); }
+    .rp-empty { padding: 40px; text-align: center; color: var(--text-mute); }
+
+    @media print {
+      body.report-page { padding: 0; background: #fff; color: #000; }
+      .rp-controls, .rp-legend { display: none; }
+      .rp-wrap { max-height: none; overflow: visible; border: 0; }
+      table.rp { font-size: 9.5px; }
+      table.rp th, table.rp td { padding: 3px 4px; }
+      table.rp .pin1, table.rp .pin2, table.rp thead th { position: static; }
+    }
+  </style>
+</head>
+<body class="report-page">
+  <div class="rp-head">
+    <div class="rp-title">
+      <h1>Audit report</h1>
+      <p>Every sale on the day, field by field: a tick where the Ticket and RV agree, a cross where they do not.</p>
+    </div>
+    <div class="rp-controls">
+      <input type="date" id="rpDate" />
+      <button id="rpLoad" class="primary">Load</button>
+      <div class="store-filter">
+        <button class="store-btn active" data-store="">All</button>
+        <button class="store-btn" data-store="arden">Arden</button>
+        <button class="store-btn" data-store="waynesville">Waynesville</button>
+      </div>
+      <label class="rp-check"><input type="checkbox" id="rpOnlyBad" /> Only sales with a mismatch</label>
+      <button id="rpCsv" class="ghost">Download CSV</button>
+      <button id="rpPrint" class="ghost">Print</button>
+    </div>
+  </div>
+
+  <div class="rp-summary" id="rpSummary"></div>
+  <div class="rp-legend">
+    <span class="rp-yes">✓</span> matches &nbsp;·&nbsp; <span class="rp-no">✗</span> does not match (hover for both values) &nbsp;·&nbsp;
+    <span class="rp-na">–</span> not checked for this sale &nbsp;·&nbsp; click a row for the details
+  </div>
+
+  <div class="rp-wrap"><table class="rp" id="rpTable"></table></div>
+
+  <script src="/report.js"></script>
+</body>
+</html>
