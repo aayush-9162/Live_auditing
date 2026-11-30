@@ -107,9 +107,24 @@ function diffTotals(a, b, out, opts = {}) {
     if (!eqNum(a.tax, b.tax))             pushDiff(out, 'totals', 'tax', a.tax, b.tax);
     if (!eqNum(a.total, b.total))         pushDiff(out, 'totals', 'total', a.total, b.total);
   }
-  if (!eqNum(a.amountPaid, b.amountPaid)) pushDiff(out, 'totals', 'amountPaid', a.amountPaid, b.amountPaid);
-  if (!eqNum(a.balanceDue, b.balanceDue)) pushDiff(out, 'totals', 'balanceDue', a.balanceDue, b.balanceDue);
-  if (!termsEqual(a.terms, b.terms))      pushDiff(out, 'totals', 'terms', a.terms, b.terms);
+  // A financed amount is a lender's promise, and RV books it one of two
+  // ways. With Synchrony the sale stays open on finance terms and only the
+  // cash counts as received. With Snap, RV records the financed amount as
+  // received and the sale as paid in full. The Ticket says the same thing in
+  // both cases — so much cash, so much financed, terms FIN — so either RV
+  // picture agrees with it.
+  const financed = Number(a.financed) || 0;
+  const cashOnly = eqNum(a.amountPaid, b.amountPaid) && eqNum(a.balanceDue, b.balanceDue);
+  const financedAsPaid = financed > 0
+    && eqNum((Number(a.amountPaid) || 0) + financed, b.amountPaid)
+    && eqNum((Number(a.balanceDue) || 0) - financed, b.balanceDue);
+  if (!cashOnly && !financedAsPaid) {
+    if (!eqNum(a.amountPaid, b.amountPaid)) pushDiff(out, 'totals', 'amountPaid', a.amountPaid, b.amountPaid);
+    if (!eqNum(a.balanceDue, b.balanceDue)) pushDiff(out, 'totals', 'balanceDue', a.balanceDue, b.balanceDue);
+  }
+  const paidInFullByFinance = financedAsPaid && !cashOnly
+    && String(a.terms || '').toUpperCase() === 'FIN' && String(b.terms || '').toUpperCase() === 'PIF';
+  if (!termsEqual(a.terms, b.terms) && !paidInFullByFinance) pushDiff(out, 'totals', 'terms', a.terms, b.terms);
 }
 
 // Terms codes that mean the same thing across systems. Add pairs here as
@@ -160,6 +175,23 @@ function softTextEqual(a, b) {
   const nb = norm(b);
   if (!na || !nb) return na === nb;
   return na === nb || na.includes(nb) || nb.includes(na) || abbreviates(na, nb) || abbreviates(nb, na);
+}
+
+// Two hand-typed descriptions of one product. Most of the words of the
+// shorter one must turn up in the other, whole or shortened either way
+// ("RECLINER" / "REC", "LOVESEAT" / "LS") — so "LAF CHAISE" still differs
+// from "RAF CHAISE", where only one word of two agrees.
+function sameThingInShorthand(a, b) {
+  const words = (s) => String(s || '').toLowerCase().replace(/[^a-z0-9 ]+/g, ' ').split(/\s+/).filter((w) => w.length >= 2);
+  const wa = words(a);
+  const wb = words(b);
+  if (!wa.length || !wb.length) return false;
+  const short = (s, l) => s.length >= 2 && s.length <= l.length && s[0] === l[0]
+    && (() => { let i = 0; for (const ch of l) if (ch === s[i]) i++; return i === s.length; })();
+  const alike = (x, y) => x === y || short(x, y) || short(y, x);
+  const [few, many] = wa.length <= wb.length ? [wa, wb] : [wb, wa];
+  const hits = few.filter((w) => many.some((o) => alike(w, o))).length;
+  return hits / few.length >= 0.6;
 }
 
 // RV's description holds 35 characters, so a long one is typed in shorthand:
@@ -341,7 +373,10 @@ function diffItems(jsonItems, mssqlItems, out, link = null) {
         pushDiff(out, 'items', `${label}/sku+cover`,
           [j.sku, j.cover, j.grade].filter(Boolean).join(' '), [m.sku, m.cover, m.grade].filter(Boolean).join(' '));
       }
-      if (!softTextEqual(j.description, m.description)) {
+      // Both descriptions are typed by hand, each in its own shorthand ("LAF
+      // PWR RECLINER P3" / "LAF PWR REC W/PWR HDRST & LUMB"), so they are
+      // held to saying the same thing rather than the same words.
+      if (!softTextEqual(j.description, m.description) && !sameThingInShorthand(j.description, m.description)) {
         pushDiff(out, 'items', `${label}/description`, j.description, m.description);
       }
       continue;

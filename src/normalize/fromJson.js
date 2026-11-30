@@ -193,12 +193,14 @@ function normalizeInvoice(rec) {
       const pmts = (fj.payments && typeof fj.payments === 'object') ? fj.payments : null;
       const EXCLUDE = new Set(['finance', 'financing', 'finamount', 'financeamount']);
       let paid;
+      let financed = 0;
       if (pmts) {
         // Sum only cash-equivalent methods. Zero is a legitimate result
-        // (e.g. finance-only tickets — no cash yet received).
+        // (e.g. finance-only tickets — no cash yet received). The financed
+        // amount is kept alongside: RV counts it as received for some lenders.
         paid = 0;
         for (const [k, v] of Object.entries(pmts)) {
-          if (EXCLUDE.has(String(k).toLowerCase())) continue;
+          if (EXCLUDE.has(String(k).toLowerCase())) { financed += toNumber(v); continue; }
           paid += toNumber(v);
         }
       } else {
@@ -213,6 +215,7 @@ function normalizeInvoice(rec) {
         tax: toNumber(fj.tax),
         total,
         amountPaid: paid,
+        financed: Math.round(financed * 100) / 100,
         balanceDue: balance,
         terms: toStr(fj.terms),
       };

@@ -126,6 +126,7 @@ function combineTickets(own, others) {
       tax: add((n) => n.totals.tax),
       total: add((n) => n.totals.total),
       amountPaid: add((n) => n.totals.amountPaid),
+      financed: add((n) => n.totals.financed),
       balanceDue: add((n) => n.totals.balanceDue),
     },
     fees: {
