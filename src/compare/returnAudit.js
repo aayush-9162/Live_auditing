@@ -21,14 +21,16 @@
 
 const {
   eqStr, eqNum, pushDiff, diffCustomer, diffItems,
-  normalizeItemId, itemKey, productBag, bagsEqual,
+  normalizeItemId, itemKey, productBag, bagsEqual, skuAlternatives,
 } = require('./diff').internals;
 
 const r2 = (v) => Math.round((Number(v) || 0) * 100) / 100;
 
 // An RV item id without the "*PKG" marker the SALES EDIT parser adds.
 function bareId(id) {
-  return normalizeItemId(String(id || '').replace(/^\*PKG/i, ''));
+  // First run of characters only: the Ticket pads ids and can leave a stray
+  // character after the padding.
+  return normalizeItemId((String(id || '').trim().split(/\s+/)[0] || '').replace(/^\*PKG/i, ''));
 }
 
 // Find a ticket line on the RV sale by product text, for lines that carry no
@@ -155,19 +157,6 @@ function compareReturn(jsonInvoice, mssqlRecord, ctx = {}) {
     perId.set(id, e);
   };
 
-  const returned = (info.returned || []).map((r) => {
-    // The return line has no RV item id of its own; the original ticket's
-    // line does. Failing that, look for the same product on the RV sale.
-    const src = originalLines.find((o) => o.id && o.id === r.lineId);
-    let itemId = src ? bareId(src.itemId) : '';
-    if (!itemId) {
-      const hit = matchBySku(r, rvItems);
-      if (hit) itemId = bareId(hit.itemId);
-    }
-    if (itemId) bump(itemId, 'returned', r.returnQty);
-    return { ...r, itemId };
-  });
-
   const added = (jsonInvoice.items || []).filter((it) => !it.isReturn).map((a) => {
     let itemId = bareId(a.itemId);
     if (!itemId) {
@@ -178,6 +167,47 @@ function compareReturn(jsonInvoice, mssqlRecord, ctx = {}) {
     return { ...a, rvId: itemId };
   });
 
+  // A set returned under its own id ("PCB779 77/74/98 FEDDINGER — QUEEN
+  // SLEIGH BED") is, on RV, its separate pieces. Find each piece the SKU
+  // names among RV's lines and the ticket's replacement lines; the set is then
+  // counted as one of each. Null unless every piece can be identified.
+  const piecesOfSet = (r) => {
+    const alts = skuAlternatives(r.sku);
+    const parts = alts.filter((a) => a.fromSlash);
+    const model = (alts.find((a) => !a.fromSlash) || { words: [] }).words[0];
+    if (parts.length < 2 || !model) return null;
+    const pool = rvItems.map((m) => ({ id: bareId(m.itemId), ven: m.ven, words: productBag(m.sku, m.cover, m.grade) }))
+      .concat(added.map((a) => ({ id: a.rvId, ven: a.ven, words: productBag(a.sku, a.cover, a.grade) })));
+    const ids = [];
+    for (const part of parts) {
+      const hit = pool.find((p) => p.id && !ids.includes(p.id) && eqStr(p.ven, r.ven)
+        && p.words.includes(model) && part.words.some((w) => p.words.includes(w)));
+      if (!hit) return null;
+      ids.push(hit.id);
+    }
+    return ids;
+  };
+
+  const returned = (info.returned || []).map((r) => {
+    // The return line has no RV item id of its own; the original ticket's
+    // line does. Failing that, look for the same product on the RV sale.
+    const src = originalLines.find((o) => o.id && o.id === r.lineId);
+    let itemId = src ? bareId(src.itemId) : '';
+    if (!itemId) {
+      const hit = matchBySku(r, rvItems);
+      if (hit) itemId = bareId(hit.itemId);
+    }
+    if (!itemId || !everOnRv.has(itemId)) {
+      const pieces = piecesOfSet(r);
+      if (pieces) {
+        for (const id of pieces) bump(id, 'returned', r.returnQty);
+        return { ...r, itemId: '', pieces };
+      }
+    }
+    if (itemId) bump(itemId, 'returned', r.returnQty);
+    return { ...r, itemId };
+  });
+
   // What the sale held before the return, per item id.
   const origQty = new Map();
   const addOrig = (id, qty) => origQty.set(id, (origQty.get(id) || 0) + (Number(qty) || 0));
@@ -185,6 +215,22 @@ function compareReturn(jsonInvoice, mssqlRecord, ctx = {}) {
     for (const it of original.items || []) { const id = bareId(it.itemId); if (id) addOrig(id, it.qty); }
   } else {
     for (const r of returned) if (r.itemId) addOrig(r.itemId, r.originalQty);
+  }
+  // The original ticket lists a set under the set's id, so its pieces are
+  // not there to be counted: each piece starts at the set's quantity.
+  for (const r of returned) {
+    for (const id of r.pieces || []) if (!origQty.has(id)) addOrig(id, r.originalQty);
+  }
+  // Other returns already made against the same sale have changed it too,
+  // and RV shows the sale after all of them.
+  const others = mode === 'in-place' ? (ctx.otherReturns || []) : [];
+  for (const o of others) {
+    for (const r of o.returned || []) {
+      const src = originalLines.find((l) => l.id && l.id === r.lineId);
+      const id = src ? bareId(src.itemId) : '';
+      if (id) addOrig(id, -(Number(r.returnQty) || 0));
+    }
+    for (const a of o.added || []) { const id = bareId(a.itemId); if (id) addOrig(id, a.qty); }
   }
 
   const verdict = new Map();
@@ -195,7 +241,16 @@ function compareReturn(jsonInvoice, mssqlRecord, ctx = {}) {
       const actual = rv.pos - rv.neg;
       verdict.set(id, { ok: actual === expected, expected, actual });
     } else {
-      verdict.set(id, { returnOk: rv.neg === d.returned, saleOk: rv.pos === d.added, neg: rv.neg, pos: rv.pos });
+      // A line returned and put straight back changes nothing, and RV may
+      // leave it off the return sale rather than show it going out and in.
+      const exact = rv.neg === d.returned && rv.pos === d.added;
+      const cancelled = !exact && rv.pos - rv.neg === d.added - d.returned
+        && rv.neg <= d.returned && rv.pos <= d.added;
+      verdict.set(id, {
+        returnOk: exact || cancelled || rv.neg === d.returned,
+        saleOk: exact || cancelled || rv.pos === d.added,
+        neg: rv.neg, pos: rv.pos, cancelled,
+      });
     }
   }
 
@@ -215,6 +270,20 @@ function compareReturn(jsonInvoice, mssqlRecord, ctx = {}) {
   for (const r of returned) {
     const label = lineLabel(r);
     const line = { kind: 'returned', label, itemId: r.itemId, qty: r.returnQty, value: r2(r.extendedPrice * r.returnQty) };
+
+    if (r.pieces) {
+      const bad = r.pieces.filter((id) => {
+        const v = verdict.get(id);
+        return mode === 'in-place' ? !v.ok : !v.returnOk;
+      });
+      line.itemId = r.pieces.join(', ');
+      line.ticket = `returned ${r.returnQty} set of ${r.pieces.length} pieces`;
+      line.rv = bad.length ? `piece${bad.length > 1 ? 's' : ''} ${bad.join(', ')} not as expected on RV` : 'every piece accounted for on RV';
+      line.ok = !bad.length;
+      if (bad.length) flag(`line:${label}`, `returned:${label}`, line.ticket, line.rv);
+      audit.lines.push(line);
+      continue;
+    }
 
     if (!r.itemId) {
       if (mode === 'in-place') {
@@ -243,7 +312,8 @@ function compareReturn(jsonInvoice, mssqlRecord, ctx = {}) {
       }
     } else {
       line.ticket = `returned ${d.returned}`;
-      line.rv = v.neg ? `return line for ${v.neg}` : 'no return line on the RV sale';
+      line.rv = v.neg ? `return line for ${v.neg}`
+        : (v.cancelled ? 'returned and put back — no change on RV' : 'no return line on the RV sale');
       line.ok = v.returnOk;
       if (!v.returnOk) flag(`${r.itemId}:neg`, `returned:${label}`, `returned ${d.returned}`, line.rv);
     }
@@ -275,7 +345,8 @@ function compareReturn(jsonInvoice, mssqlRecord, ctx = {}) {
     } else {
       ok = v.saleOk;
       line.ticket = `added ${d.added}`;
-      line.rv = v.pos ? `qty ${v.pos} on the RV sale` : 'not on the RV sale';
+      line.rv = v.pos ? `qty ${v.pos} on the RV sale`
+        : (v.cancelled ? 'returned and put back — no change on RV' : 'not on the RV sale');
       if (!ok) {
         if (v.pos === 0) flag(`${a.rvId}:pos`, `missing-in-mssql:${label}`, itemValue(a), null);
         else flag(`${a.rvId}:pos`, `${label}/qty`, d.added, v.pos);
@@ -294,7 +365,9 @@ function compareReturn(jsonInvoice, mssqlRecord, ctx = {}) {
   // The return ticket's header totals are a copy of the original sale's, so
   // they serve as the "before" figures when the original ticket isn't to hand.
   const before = (original && original.totals) || jsonInvoice.totals || {};
-  const base = mode === 'in-place' ? Number(before.subtotal) || 0 : 0;
+  // "Before" is the sale as the other returns left it.
+  const othersNet = r2(others.reduce((a, o) => a + (Number(o.newItemsValue) || 0) - (Number(o.returnedValue) || 0), 0));
+  const base = mode === 'in-place' ? r2((Number(before.subtotal) || 0) + othersNet) : 0;
   const returnedValue = Number(info.returnedValue) || 0;
   const newItemsValue = Number(info.newItemsValue) || 0;
   const newCharges = Number(info.newCharges) || 0;
@@ -313,7 +386,7 @@ function compareReturn(jsonInvoice, mssqlRecord, ctx = {}) {
   }
 
   const totals = {
-    before: mode === 'in-place' ? r2(before.subtotal) : null,
+    before: mode === 'in-place' ? base : null,
     returnedValue: r2(returnedValue),
     newItemsValue: r2(newItemsValue),
     newCharges: r2(newCharges),
@@ -348,7 +421,13 @@ function compareReturn(jsonInvoice, mssqlRecord, ctx = {}) {
   const addedSum = r2(addedLines.reduce((a, l) => a + (Number(l.value) || 0), 0));
   if (addedLines.length && !eqNum(addedSum, newItemsValue, 0.02)) {
     for (const l of addedLines) delete l.value;
-    audit.notes.push(`The replacement line${addedLines.length > 1 ? 's are' : ' is'} priced at $${addedSum.toFixed(2)} on the ticket, but the ticket's return totals count $${newItemsValue.toFixed(2)} for ${addedLines.length > 1 ? 'them' : 'it'}.`);
+    // Worth saying only when the lines claim more than the totals count —
+    // lines left at 0.00 inside a set price explain themselves.
+    if (addedSum > newItemsValue + 0.02) audit.notes.push(`The replacement line${addedLines.length > 1 ? 's are' : ' is'} priced at $${addedSum.toFixed(2)} on the ticket, but the ticket's return totals count $${newItemsValue.toFixed(2)} for ${addedLines.length > 1 ? 'them' : 'it'}.`);
+  }
+
+  if (others.length) {
+    audit.notes.push(`This sale has ${others.length === 1 ? 'another return' : 'other returns'} on it (ticket ${others.map((o) => `#${o.id}`).join(', ')}); the "before" figure and quantities already take ${others.length === 1 ? 'it' : 'them'} into account.`);
   }
 
   if (newCharges > 0 && subtotalOk) {

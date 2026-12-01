@@ -248,7 +248,10 @@ function normalizeInvoice(rec) {
 
     items: (() => {
       const mapped = items.map((it) => ({
-        itemId: toStr(it.itemId),
+        // The Ticket pads the id out to a fixed width, and now and then a
+        // stray character lands after the padding ("1193978      …      8").
+        // The id is the first run of characters.
+        itemId: toStr(it.itemId).split(/\s+/)[0] || '',
         qty: toNumber(it.qty),
         ven: toStr(it.ven),
         sku: toStr(it.sku),
@@ -313,7 +316,7 @@ function normalizeInvoice(rec) {
           price,
           listTotal: toNumber(info.computedTotal),
           savings: toNumber(info.savings),
-          itemIds: members.map((it) => toStr(it.itemId)).filter(Boolean),
+          itemIds: members.map((it) => toStr(it.itemId).split(/\s+/)[0]).filter(Boolean),
         });
       }
       return out;

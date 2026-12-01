@@ -43,6 +43,9 @@ function emailsAgree(ticket, rv) {
   if (eqStr(ticket, rv)) return true;
   const t = String(ticket || '').toLowerCase().trim();
   const r = String(rv || '').toLowerCase().trim();
+  // No email on the Ticket means there is nothing to hold RV to: RV keeps
+  // the address from the customer's earlier sales.
+  if (!t) return true;
   return r.length >= RV_EMAIL_WIDTH && t.length > r.length && t.startsWith(r);
 }
 
@@ -505,9 +508,9 @@ function linkTicketPackageLines(jsonInvoice, mssqlRecord, out) {
       if (takenLines.has(line) || line.packageKey) continue;
       const id = normalizeItemId(line.itemId);
       if (id && rvItemIds.has(id)) continue;   // RV sells it as an ordinary line
-      const words = productBag(line.sku, line.cover, line.grade);
+      const words = skuAlternatives(line.sku).concat(productBag(line.cover, line.grade).map((w) => ({ words: [w] })));
       const coverage = (words.length && pieceWords.size)
-        ? words.filter(inPieces).length / words.length
+        ? words.filter((a) => a.words.some(inPieces)).length / words.length
         : 0;
       const priceOk = eqNum(line.extendedPrice, pkg.price);
       if (coverage < 0.6 && !priceOk) continue;
@@ -599,6 +602,25 @@ function linkTicketPackageLines(jsonInvoice, mssqlRecord, out) {
   return link;
 }
 
+// The pieces a set's SKU names. "B128 74/98/77" lists three piece numbers in
+// full. "2579966/77/67" and "224062/42" write only the first in full and the
+// rest as the digits that change: 2579966, 2579977, 2579967. Each word of the
+// SKU comes back as the ways it may appear on a piece — a slash part as
+// written and, when it is shorter than the first, spliced onto the first.
+function skuAlternatives(sku) {
+  const out = [];
+  for (const token of String(sku || '').toLowerCase().split(/[^a-z0-9/]+/).filter(Boolean)) {
+    if (!token.includes('/')) { out.push({ words: [token], fromSlash: false }); continue; }
+    const parts = token.split('/').filter(Boolean);
+    parts.forEach((part, i) => {
+      const words = [part];
+      if (i && part.length < parts[0].length) words.push(parts[0].slice(0, parts[0].length - part.length) + part);
+      out.push({ words, fromSlash: true });
+    });
+  }
+  return out;
+}
+
 // A furniture set the Ticket sells under one id and RV sells piece by piece.
 //
 // The Ticket line reads "B128 74/98/77 HUEY VINEYARD — BLACK QUEEN SLEIGH
@@ -624,7 +646,8 @@ function linkSetLines(jsonInvoice, mssqlRecord, link) {
     if (link.jsonConsumed.has(itemKey(line))) continue;
 
     const skuWords = words(line.sku);
-    const parts = skuWords.filter((w) => w.includes('/')).flatMap((w) => w.split('/')).filter(Boolean);
+    const alts = skuAlternatives(line.sku);
+    const parts = alts.filter((a) => a.fromSlash);
     const model = skuWords.find((w) => !w.includes('/'));
     if (parts.length < 2 || !model) continue;
 
@@ -633,14 +656,14 @@ function linkSetLines(jsonInvoice, mssqlRecord, link) {
       if (!mid || ticketIds.has(mid) || link.mssqlConsumed.has(itemKey(m))) return false;
       if (!eqStr(m.ven, line.ven)) return false;
       const mw = productBag(m.sku, m.cover, m.grade);
-      return mw.includes(model) && parts.some((p) => mw.includes(p));
+      return mw.includes(model) && parts.some((p) => p.words.some((w) => mw.includes(w)));
     });
     if (pieces.length < 2) continue;
 
     // Most of what the Ticket calls the set must be spelled out by the pieces.
     const pieceWords = new Set(productBag(...pieces.flatMap((m) => [m.sku, m.cover, m.grade])));
-    const want = productBag(line.sku, line.cover, line.grade);
-    const covered = want.filter((w) => pieceWords.has(w)).length / want.length;
+    const want = alts.concat(productBag(line.cover, line.grade).map((w) => ({ words: [w] })));
+    const covered = want.filter((a) => a.words.some((w) => pieceWords.has(w))).length / want.length;
     if (covered < 0.6) continue;
 
     link.jsonConsumed.add(itemKey(line));
@@ -770,10 +793,48 @@ function diffFees(jsonInvoice, mssqlRecord, out) {
   }
 }
 
+// A ticket that sells no goods, only a charge — "Add delivery to sale
+// #1308290" — is an add-on to a sale made earlier. Its own totals are just
+// the charge, so against the whole RV sale every figure and every line would
+// differ. What it asks of RV is narrower: the charge is on the sale, and the
+// delivery details it gives (route, date, address) are now the sale's.
+function isChargeLine(it) {
+  const text = `${it.sku || ''} ${it.description || ''}`.toUpperCase();
+  return String(it.ven || '').toUpperCase() === 'CFC' && /\b(DELIVERY|SETUP|SHIP|HANDLING|FREIGHT)\b/.test(text);
+}
+
+function compareAddOn(jsonInvoice, mssqlRecord) {
+  const out = [];
+  diffDeliveryVia(jsonInvoice, mssqlRecord, out);
+  diffCustomer(jsonInvoice.customer, mssqlRecord.customer, out);
+  if (!deliveryDatesAgree(jsonInvoice.dates, mssqlRecord.dates)) {
+    pushDiff(out, 'dates', 'delivery', jsonInvoice.dates.effective, mssqlRecord.dates.effective);
+  }
+  const charge = Math.round((jsonInvoice.items || [])
+    .reduce((a, it) => a + (Number(it.extendedPrice) || 0) * (Number(it.qty) || 1), 0) * 100) / 100;
+  const rvCharge = Number((mssqlRecord.fees || {}).deliveryCharge) || 0;
+  if (rvCharge + 0.005 < charge) pushDiff(out, 'totals', 'fees.deliveryCharge', charge, rvCharge);
+  jsonInvoice.addOn = { charge, rvCharge };
+  // Show the charge where the delivery fee is shown: on this kind of ticket
+  // it is sold as a line, and the fee box holds only a placeholder.
+  jsonInvoice.fees = { ...(jsonInvoice.fees || {}), deliveryCharge: charge };
+  return {
+    matched: true,
+    diffs: out,
+    json: jsonInvoice,
+    mssql: mssqlRecord,
+    packageReconciled: { jsonIds: [], mssqlIds: [] },
+  };
+}
+
 function compare(jsonInvoice, mssqlRecord) {
   const out = [];
   if (!mssqlRecord) {
     return { matched: false, reason: 'no-mssql-record', diffs: [], json: jsonInvoice, mssql: null };
+  }
+  const lines = jsonInvoice.items || [];
+  if (lines.length && lines.every(isChargeLine) && !(jsonInvoice.packages || []).length) {
+    return compareAddOn(jsonInvoice, mssqlRecord);
   }
   diffDeliveryVia(jsonInvoice, mssqlRecord, out);
   diffFees(jsonInvoice, mssqlRecord, out);
@@ -800,6 +861,6 @@ module.exports = {
   // Shared with the return-ticket audit so both judge items the same way.
   internals: {
     eqStr, eqNum, pushDiff, diffCustomer, diffItems,
-    normalizeItemId, itemKey, itemLabel, productBag, bagsEqual,
+    normalizeItemId, itemKey, itemLabel, productBag, bagsEqual, skuAlternatives,
   },
 };

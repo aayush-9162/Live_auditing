@@ -126,6 +126,10 @@ function summarise(data) {
   const skip = new Set();
   if (isReturn) for (const c of COLUMNS) if (!RETURN_CHECKED.has(c.id)) skip.add(c.id);
   if (isReturn && data.returnAudit.mode !== 'in-place') skip.add('order');
+  // An add-on ticket (a delivery charge added to an earlier sale) is checked
+  // on the customer, the delivery details and the charge only.
+  const isAddOn = Boolean(data.json && data.json.addOn);
+  if (isAddOn) for (const id of ['order', 'subtotal', 'tax', 'total', 'paid', 'balance', 'terms', 'packages', 'items']) skip.add(id);
   if (!isReturn) {
     const via = String((data.mssql && data.mssql.deliveryVia) || '').toUpperCase();
     if (data.expectedDeliveryVia === null || data.expectedDeliveryVia === undefined || /SEE DETAIL ITEMS/.test(via)) skip.add('route');
@@ -143,6 +147,7 @@ function summarise(data) {
     other,
     diffs,
     isReturn,
+    isAddOn,
     combined: ((data.json && data.json.combinedWith) || []).map((c) => c.id),
     count: diffs.length,
   };
@@ -209,6 +214,7 @@ function rowHtml(inv) {
   }
 
   if (s.combined.length) tags.push(`<span class="opt-tag tag-delivery" title="RV has this ticket and #${esc(s.combined.join(', #'))} on one sale; they are audited together">Combined</span>`);
+  if (s.isAddOn) tags.push('<span class="opt-tag tag-pickup" title="Adds a charge to an earlier sale; only the customer, delivery details and the charge are checked">Add-on</span>');
   const saleTip = s.saleNoBad ? ` title="The return ticket quotes sale ${esc(value(s.saleNoBad.json))}; RV sale is ${esc(value(s.saleNoBad.mssql))}"` : '';
   let lastGroup = '';
   const cells = COLUMNS.map((c) => {

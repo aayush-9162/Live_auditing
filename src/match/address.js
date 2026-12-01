@@ -100,7 +100,9 @@ function canonicalTokens(input, { directionals = true } = {}) {
     if (directionals && Object.hasOwn(DIRECTIONALS, tok)) return DIRECTIONALS[tok];
     if (Object.hasOwn(UNIT_TYPES, tok)) return UNIT_TYPES[tok];
     return tok;
-  }).filter((tok, i, all) => !(tok === '#' && all[i - 1] === '#'));   // "Apt #5" -> "# 5"
+  // "Apt #5" -> "# 5", "Suite#102" -> "ste 102": the "#" adds nothing after a
+  // word that already says it is a unit.
+  }).filter((tok, i, all) => !(tok === '#' && ['#', 'ste', 'bldg', 'fl', 'rm'].includes(all[i - 1])));
 }
 
 function canonicalAddress(input) {

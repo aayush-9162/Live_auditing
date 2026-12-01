@@ -78,8 +78,8 @@ async function findReturnsFor(rec, sameDay, date, folder) {
       found.push({
         id: n.id,
         date: d,
-        returned: n.returnInfo.returned.map((x) => ({ label: label(x), qty: x.returnQty })),
-        added: n.items.filter((x) => !x.isReturn).map((x) => ({ label: label(x), qty: x.qty })),
+        returned: n.returnInfo.returned.map((x) => ({ label: label(x), qty: x.returnQty, lineId: x.lineId, returnQty: x.returnQty })),
+        added: n.items.filter((x) => !x.isReturn).map((x) => ({ label: label(x), qty: x.qty, itemId: x.itemId })),
         returnedValue: n.returnInfo.returnedValue,
         newItemsValue: n.returnInfo.newItemsValue,
       });
@@ -151,7 +151,7 @@ function saleFitsTicket(sale, jsonNorm, originalRec = null) {
     // The ticket being returned from is a firmer link than the sale number
     // typed on the return, which can be left over from an earlier sale: the
     // right sale is the one holding most of what that ticket sold.
-    const bare = (id) => String(id || '').trim().replace(/^\*PKG/i, '').replace(/^0+(?=\d)/, '').toLowerCase();
+    const bare = (id) => (String(id || '').trim().split(/\s+/)[0] || '').replace(/^\*PKG/i, '').replace(/^0+(?=\d)/, '').toLowerCase();
     const sold = [...new Set(((originalRec && originalRec.form_json && originalRec.form_json.items) || [])
       .map((it) => bare(it.itemId)).filter((id) => id && !id.startsWith('*')))];
     if (sold.length) {
@@ -660,7 +660,13 @@ app.get('/api/audit', async (req, res) => {
     // money, not line-for-line against the whole sale.
     let result;
     if (jsonNorm.isReturn) {
+      // Other return tickets written against the same original sale: RV shows
+      // the sale after all of them, so this one is checked on top of those.
+      const otherReturns = (await findReturnsFor(
+        { slug: jsonNorm.returnInfo.originalInvoiceSlug }, archive, date, folder,
+      ).catch(() => [])).filter((r) => r.id !== rec.id);
       result = compareReturn(jsonNorm, mssqlNorm, {
+        otherReturns,
         original: originalRec ? normalizeInvoice(originalRec) : null,
         originalLines: (originalRec && originalRec.form_json && originalRec.form_json.items) || [],
         rvRows: itemRows.map((row) => ({ itemId: row.sale_item, qty: Number(row.sale_qty) || 0 })),
@@ -683,7 +689,8 @@ app.get('/api/audit', async (req, res) => {
     const rvDate = (mssqlNorm && mssqlNorm.dates && mssqlNorm.dates.order) || '';
     // A return is written days or months after the sale it returns from, so
     // its date never lines up with the sale's — that is not a wrong file.
-    const dateOffDays = (rvDate && !jsonNorm.isReturn) ? daysBetween(date, rvDate) : 0;
+    // The same goes for a charge added to a sale made earlier.
+    const dateOffDays = (rvDate && !jsonNorm.isReturn && !jsonNorm.addOn) ? daysBetween(date, rvDate) : 0;
 
     // The Drive folder is named "<sale no> <CUSTOMER NAME>", so its number is
     // an independent check on the SALES-NO printed inside the PDF. They should

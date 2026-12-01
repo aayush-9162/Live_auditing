@@ -400,9 +400,15 @@ function renderAudit(data) {
   // side cards drop the item lists (which would read as the whole sale being
   // missing) and keep only the rows a return is actually checked on.
   const ret = data.returnAudit || null;
-  const cardJson = ret ? { ...json, items: [], packages: [] } : json;
-  const cardRv   = ret ? { ...mssql, items: [], packages: [] } : mssql;
-  const cardView = ret ? { hideItems: true, onlyKeys: returnRowKeys(ret.mode) } : {};
+  // An add-on ticket (only a delivery charge, added to an earlier sale) is
+  // likewise checked on a few things, not line for line.
+  const addOn = json.addOn || null;
+  const narrow = ret || addOn;
+  const cardJson = narrow ? { ...json, items: [], packages: [] } : json;
+  const cardRv   = narrow ? { ...mssql, items: [], packages: [] } : mssql;
+  const cardView = ret ? { hideItems: true, onlyKeys: returnRowKeys(ret.mode) }
+    : addOn ? { hideItems: true, onlyKeys: new Set([...returnRowKeys(''), 'dates/delivery', 'totals/fees.deliveryCharge']) }
+      : {};
 
   // Compute a stable item ordering: JSON's items first (in order), then any
   // RV-only items at the end. Both side cards render this same sequence.
@@ -487,6 +493,10 @@ function renderAudit(data) {
     }
   }
 
+  const addOnBanner = addOn
+    ? `<div class="banner" style="margin-bottom:14px;background:var(--surface);border-color:var(--border-soft);"><b>Add-on ticket.</b> This ticket sells no goods — it only adds a charge of <code>$${num(addOn.charge)}</code> to sale <code>#${esc(mssql.salesNo || '—')}</code>, which was made earlier. So only the customer, the delivery details and the charge are checked${addOn.rvCharge + 0.005 < addOn.charge ? `; RV shows <code>$${num(addOn.rvCharge)}</code> for delivery, so the charge has not been added there yet` : ''}. The sale's own items and totals are not compared.</div>`
+    : '';
+
   // RV put this ticket and another of the customer's through as one sale.
   const combined = (json.combinedWith || []);
   const combinedBanner = combined.length
@@ -518,6 +528,7 @@ function renderAudit(data) {
     ${fuzzyBanner}
     ${uploadBanner}
     ${folderBanner}
+    ${addOnBanner}
     ${combinedBanner}
     ${laterReturnBanner}
     ${printsBanner}
