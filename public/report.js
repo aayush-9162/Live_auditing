@@ -32,7 +32,11 @@ const COLUMNS = [
   { id: 'fees',     group: 'Totals',   label: 'Fees',        keys: ['totals/fees.deliveryCharge', 'totals/fees.carePlanCharge'] },
   { id: 'packages', group: 'Lines',    label: 'Packages',    groupKey: 'packages' },
   { id: 'items',    group: 'Lines',    label: 'Items',       groupKey: 'items' },
+  // A delivery line picked from a store has to be marked "T" on RV (transfer
+  // to the warehouse, 999). Not checked on a pickup.
+  { id: 'transfer', group: 'Lines',    label: 'Transfer',    groupKey: 'transfer' },
 ];
+const isTransferDiff = (d) => d.group === 'items' && /\/transfer$/.test(String(d.field));
 const KEY_TO_COL = new Map(COLUMNS.flatMap((c) => (c.keys || []).map((k) => [k, c.id])));
 
 // What a return ticket is actually checked on; the rest shows as "not checked".
@@ -94,7 +98,8 @@ function fieldName(d) {
   const slash = f.lastIndexOf('/');
   if (slash > 0) {
     const what = { qty: 'quantity', ven: 'vendor', 'sku+cover': 'SKU / cover', description: 'description',
-      salePrice: 'sale price', price: 'price', items: 'items', sku: 'SKU' }[f.slice(slash + 1)] || f.slice(slash + 1);
+      salePrice: 'sale price', price: 'price', items: 'items', sku: 'SKU',
+      transfer: 'transfer mark (T)' }[f.slice(slash + 1)] || f.slice(slash + 1);
     return `${d.group === 'packages' ? 'Package' : 'Item'} ${f.slice(0, slash)} — ${what}`;
   }
   return `${d.group} ${f}`;
@@ -105,7 +110,8 @@ function summarise(data) {
   if (data.ok === false || !data.matched) {
     const message = data.stage === 'drive-download'
       ? 'Drive will not release the SALES EDIT'
-      : (data.stage === 'drive-search' || !data.stage ? 'No SALES EDIT found on Drive' : (data.error || 'Could not read the SALES EDIT'));
+      : data.notFiledYet ? 'Sale folder is on Drive but has no SALES EDIT in it yet'
+        : (data.stage === 'drive-search' || !data.stage ? 'No SALES EDIT found on Drive' : (data.error || 'Could not read the SALES EDIT'));
     return { state: 'none', message, detail: data.error || '' };
   }
 
@@ -117,7 +123,8 @@ function summarise(data) {
   for (const d of diffs) {
     const key = `${d.group}/${d.field}`;
     if (key === 'customer/rvSaleNumber') { saleNoBad = d; continue; }
-    const col = KEY_TO_COL.get(key) || (d.group === 'packages' ? 'packages' : d.group === 'items' ? 'items' : null);
+    const col = KEY_TO_COL.get(key) || (isTransferDiff(d) ? 'transfer'
+      : d.group === 'packages' ? 'packages' : d.group === 'items' ? 'items' : null);
     if (col) cells[col].bad.push(d); else other.push(d);
   }
 
@@ -137,6 +144,8 @@ function summarise(data) {
     const hasPackages = ((data.json && data.json.packages) || []).length || ((data.mssql && data.mssql.packages) || []).length;
     if (!hasPackages) skip.add('packages');
   }
+  // The transfer mark is only looked at on a delivery.
+  if (!data.transferChecked) skip.add('transfer');
   for (const id of skip) if (!cells[id].bad.length) cells[id].skip = true;
 
   return {

@@ -479,6 +479,26 @@ async function firstWithAlternates(saleFolders, customerName, opts, tag = {}) {
   return hits.length ? { ...hits[0], alternates: hits.slice(1) } : null;
 }
 
+// When nothing was found: is there a sale folder for this customer in the day
+// folder that simply has no SALES EDIT in it yet? That is "RV paperwork not
+// filed", which is worth telling apart from "no trace of the sale".
+async function findSaleFolderWithoutEdit(customerName, { store = '', date = '' } = {}) {
+  if (!date) return null;
+  const stores = STORE_ROOTS[store] ? [store] : Object.keys(STORE_ROOTS);
+  for (const st of stores) {
+    const day = await findDayFolder(st, date).catch(() => null);
+    if (!day) continue;
+    const subs = pickCandidates((await listChildren(day.id)).filter(isDir), customerName, 'strong');
+    for (const sub of subs) {
+      const files = (await listChildren(sub.id)).filter((f) => !isDir(f));
+      if (!salesEditPdfs(files, customerName).length) {
+        return { folderName: String(sub.name).trim(), dayFolder: day.name, files: files.map((f) => f.name) };
+      }
+    }
+  }
+  return null;
+}
+
 // A sale that is not ready to close — waiting on an e-signature, a driver's
 // licence, an approval — is parked in the store's "Issues" folder ("Audit
 // Arden / Arden Issues / 1315490 JULIO LOPEZ - HOLD FOR DL") instead of
@@ -602,8 +622,30 @@ async function findSalesEditPdf(customerName, { store = '', date = '', invoiceId
   const files = await searchSalesEditPdfs(customerName, { limit: 10, since: date }).catch(() => []);
   if (files[0]) return { ...files[0], folderId: (files[0].parents || [])[0] };
 
-  // Only now the weak matches: a surname on its own, or one letter out.
-  return walk({ match: 'weak' });
+  // A ticket written at one store can be put through RV at the other — a
+  // Waynesville customer's exchange keyed in Arden lands in "A DEC 02", and
+  // "W DEC 02" has no trace of it. So the same day at the other store is
+  // looked at as well.
+  const otherStores = Object.keys(STORE_ROOTS).filter((st) => !stores.includes(st));
+  const atOtherStore = async (match) => {
+    if (!date) return null;
+    for (const st of otherStores) {
+      const hit = await findInDayFolder(customerName, st, date, { match, fresh: true }).catch(() => null);
+      if (hit) return { ...hit, otherStore: st };
+    }
+    return null;
+  };
+  const across = await atOtherStore('strong');
+  if (across) return across;
+
+  // Only now the weak matches: a surname on its own, or one letter out. One
+  // in the day's own folder stands; failing that, the same day at the other
+  // store says more than a surname among the closed-out sales does (the sale
+  // may be under the husband's or wife's first name). Either way the audit
+  // makes a weak match prove itself on the address or a phone number.
+  const weak = await walk({ match: 'weak' });
+  if (weak && weak.dayFolder) return weak;
+  return (await atOtherStore('weak')) || weak;
 }
 
 async function downloadPdf(fileId) {
@@ -767,6 +809,7 @@ module.exports = {
   findSessionUpload,
   findReceiptPdf,
   describeSaleFolder,
+  findSaleFolderWithoutEdit,
   printNumber,
   salesEditPdfs,
   loadReceiptFor,

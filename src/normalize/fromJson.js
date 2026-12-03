@@ -267,6 +267,10 @@ function normalizeInvoice(rec) {
         // On a return ticket: true for a line being handed back, false for
         // a replacement going on the sale.
         isReturn: isReturn && isReturnLine(it),
+        // Where the line is to be picked from, as chosen on the Ticket:
+        // "999" (warehouse), "S1" / "S2" (a store floor), "SO" (special
+        // order). A line split across places lists each.
+        loc: [...new Set([].concat(it.locs || [], it.loc || []).map((v) => toStr(v).toUpperCase()).filter(Boolean))].join(', '),
       }));
       // Mirror the RV-side aggregation: if the same numeric itemId appears
       // on multiple rows (each qty=1), collapse to a single row with summed
@@ -294,6 +298,7 @@ function normalizeInvoice(rec) {
           g.qty = (Number(g.qty) || 0) + (Number(it.qty) || 0);
           g.extendedPrice = (Number(g.extendedPrice) || 0) + (Number(it.extendedPrice) || 0);
           if (!g.packageKey && it.packageKey) g.packageKey = it.packageKey;
+          g.loc = [...new Set(`${g.loc || ''}, ${it.loc || ''}`.split(/,\s*/).filter(Boolean))].join(', ');
         }
       }
       return [...groups.values()];

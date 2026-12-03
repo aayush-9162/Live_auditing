@@ -5,7 +5,7 @@ const express = require('express');
 const { fetchInvoicesByDate } = require('./src/sources/invoices');
 const { findCustomerPdf, streamPdf } = require('./src/sources/drive');
 const {
-  findSalesEditPdf, loadSalesEdit, loadReceiptFor, describeSaleFolder,
+  findSalesEditPdf, loadSalesEdit, loadReceiptFor, describeSaleFolder, findSaleFolderWithoutEdit,
   saveSessionUpload, removeSessionUpload,
 } = require('./src/sources/salesEdit');
 const { extractLines } = require('./src/parse/pdfLayout');
@@ -484,12 +484,18 @@ app.get('/api/audit', async (req, res) => {
       });
     }
     if (!file) {
+      // Say so when the sale's folder is there and only the RV paperwork is
+      // missing from it — that is a different job for whoever reads this.
+      const waiting = await findSaleFolderWithoutEdit(lookupName, { store: storeOf(rec), date }).catch(() => null);
       return res.json({
         ok: false,
         date,
         stage: 'drive-search',
         lookupName,
-        error: `No "${lookupName} SALES EDIT.pdf" found on Google Drive.`,
+        error: waiting
+          ? `The sale folder "${waiting.folderName}" is on Google Drive (in ${waiting.dayFolder}) but has no SALES EDIT in it yet. It holds: ${waiting.files.join(', ') || 'nothing'}.`
+          : `No "${lookupName} SALES EDIT.pdf" found on Google Drive.`,
+        notFiledYet: Boolean(waiting),
         json: jsonNorm,
       });
     }
@@ -600,8 +606,15 @@ app.get('/api/audit', async (req, res) => {
         ['amountPaid', 'DownPmt',      rt.paymentReceived],
         ['balanceDue', 'BalanceDue',   rt.balanceDue],
       ];
+      // On a sale already part-delivered, the receipt's "Sale Total" and
+      // "Sales Tax" are only what is still to come, while its "Grand Total"
+      // is the whole sale — so the three no longer add up. Those two figures
+      // are then not the sale's, and the SALES EDIT's stand.
+      const receiptIsPartial = rt.saleTotal != null && rt.salesTax != null && rt.grandTotal != null
+        && !near((Number(rt.saleTotal) || 0) + (Number(rt.salesTax) || 0), rt.grandTotal);
       for (const [label, key, receiptValue] of pairs) {
         if (receiptValue === null || receiptValue === undefined) continue;
+        if (receiptIsPartial && (label === 'subtotal' || label === 'tax')) continue;
         if (near(header[key], receiptValue)) continue;
         // The receipt is the unambiguous source, so it wins.
         totalsCheck.push({ field: label, salesEdit: header[key], receipt: receiptValue });
@@ -681,6 +694,12 @@ app.get('/api/audit', async (req, res) => {
       deliveryDate: jsonNorm.dates.delivery || jsonNorm.dates.pickup,
       isPickup: jsonNorm.dates.isPickup,
     });
+
+    // Rows the transfer check found at a store with no "T", marked so the
+    // RV view can point at the exact row.
+    const noTransfer = new Set(((result.mssql && result.mssql.items) || [])
+      .flatMap((m) => (m.locRows || []).filter((r) => r.transferMissing).map((r) => r.seq)));
+    for (const row of itemRows) row.__transfer_missing = noTransfer.has(Number(row.sale_seq));
 
     // Confidence checks. The Drive search matches on name alone, so flag it
     // when the PDF's own details don't back that up, or when RV booked the

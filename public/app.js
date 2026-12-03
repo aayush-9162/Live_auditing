@@ -714,9 +714,14 @@ function renderRvViewer(rv, diffs = [], sellers = []) {
     const disc      = Number(it.sale_disc_amt) || 0;
     // PO/Loc — prefer the detailed "BLDG A L B" from salesitemdetail; fall
     // back to sale_loc. Prefix with "T" for transfer items.
-    const detailLoc = cleanStr(it.__loc_detail);
+    // RV prints the mark after the bin ("001 R1B00 T"); it is shown once, in
+    // front, the way the Sales screen has it.
+    const detailLoc = cleanStr(it.__loc_detail).replace(/\s+T$/, '');
     const rawLoc    = detailLoc || cleanStr(it.sale_loc) || '';
     const poLoc     = it.__transfer ? `T ${rawLoc}`.trim() : rawLoc;
+    // A delivery line sitting at a store with no "T": it has not been set to
+    // transfer to the warehouse.
+    const noTransfer = Boolean(it.__transfer_missing);
     const isMissing = itemHas(itemId, 'missing-in-json:' + normItemId(itemId)) ||
                       diffs.some((d) => d.field === `missing-in-json:${normItemId(itemId)}`);
     const rowCls = isMissing ? 'class="rv-row-missing"' : '';
@@ -731,7 +736,7 @@ function renderRvViewer(rv, diffs = [], sellers = []) {
         <td class="c">${esc(ovr)}</td>
         <td class="r">${disc ? fmtMoney(disc) : ''}</td>
         <td class="r ${itemHas(itemId, 'extPrice') ? 'rv-mismatch' : ''}">${fmtMoney(ext)}</td>
-        <td class="${it.__transfer ? 'rv-transfer-cell' : ''}">${esc(poLoc)}</td>
+        <td class="${noTransfer ? 'rv-mismatch' : (it.__transfer ? 'rv-transfer-cell' : '')}"${noTransfer ? ' title="Delivery from a store: this line should be marked T (transfer to 999)"' : ''}>${esc(poLoc)}${noTransfer ? ' — no T' : ''}</td>
       </tr>`;
   }).join('');
 
@@ -1410,6 +1415,21 @@ function itemHasAnyDiff(key, diffSet) {
   return false;
 }
 
+// An item's location as one line of text. The Ticket has the place chosen
+// when it was written ("999", "S1", "SO"); RV has a location per row, with
+// the transfer mark shown in front ("T 001 R1B00").
+function itemLocation(it) {
+  if (!Array.isArray(it.locRows)) return it.loc || '';
+  const seen = [];
+  for (const r of it.locRows) {
+    const place = String(r.detail || r.loc || '').replace(/\s+T$/, '').trim();
+    if (!place || !(Number(r.qty) > 0)) continue;
+    const text = `${r.transfer ? 'T ' : ''}${place}${r.transferMissing ? ' (no T)' : ''}`;
+    if (!seen.includes(text)) seen.push(text);
+  }
+  return seen.join(', ');
+}
+
 function renderItemBlock(it, key, diffSet) {
   const prefix = `items/${key}`;
   const skuCoverDiff = diffSet.has(`${prefix}/sku+cover`);
@@ -1424,6 +1444,9 @@ function renderItemBlock(it, key, diffSet) {
     ['description',   'Description', it.description,                        diffSet.has(`${prefix}/description`)],
     ['salePrice',     'Sale Price',  it.salePrice == null ? '' : '$' + num(it.salePrice), diffSet.has(`${prefix}/salePrice`)],
     ['extendedPrice', 'Ext. Price',  it.extendedPrice == null ? '' : '$' + num(it.extendedPrice), diffSet.has(`${prefix}/extPrice`)],
+    // Where the line is picked from. On RV a "T" in front means it is set to
+    // transfer to the warehouse (999), which a delivery from a store needs.
+    ['loc',           'Location',    itemLocation(it),                      diffSet.has(`${prefix}/transfer`)],
   ];
 
   const visibleRows = hideMatchedRows ? rows.filter(([, , , isDiff]) => isDiff) : rows;

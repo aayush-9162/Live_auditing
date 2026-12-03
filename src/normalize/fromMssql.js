@@ -130,6 +130,16 @@ function normalizeItem(row) {
     loc:          toStr(row.sale_loc),
     seq:          toNumber(row.sale_seq),
     isTransfer:   !!row.__transfer,
+    // Where each RV row of this item sits and whether it is marked "T" for
+    // transfer. Kept per row, because rows of one item are added together
+    // below and can come from different places.
+    locRows: [{
+      seq: toNumber(row.sale_seq),
+      qty: toNumber(row.sale_qty),
+      loc: toStr(row.sale_loc),
+      detail: toStr(row.__loc_detail),
+      transfer: !!row.__transfer,
+    }],
     // Set on lines that RV allocated out of a package roll-up.
     packageKey:   toStr(row.__package_of),
     // From the receipt: the line is ordered but not shipping yet.
@@ -268,6 +278,7 @@ function normalizeMssqlRows(headerRows, itemRows = []) {
           g.qty = (Number(g.qty) || 0) + (Number(it.qty) || 0);
           g.extendedPrice = (Number(g.extendedPrice) || 0) + (Number(it.extendedPrice) || 0);
           if (it.isTransfer) g.isTransfer = true;   // any source row transfer → group is transfer
+          g.locRows = (g.locRows || []).concat(it.locRows || []);
           if (it.isBackOrdered) g.isBackOrdered = true;
           if (!g.packageKey && it.packageKey) g.packageKey = it.packageKey;
         }

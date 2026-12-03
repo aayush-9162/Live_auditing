@@ -171,6 +171,7 @@ function compareReturn(jsonInvoice, mssqlRecord, ctx = {}) {
   // SLEIGH BED") is, on RV, its separate pieces. Find each piece the SKU
   // names among RV's lines and the ticket's replacement lines; the set is then
   // counted as one of each. Null unless every piece can be identified.
+  const perSet = new Map();                      // piece id -> how many per set
   const piecesOfSet = (r) => {
     const alts = skuAlternatives(r.sku);
     const parts = alts.filter((a) => a.fromSlash);
@@ -184,6 +185,8 @@ function compareReturn(jsonInvoice, mssqlRecord, ctx = {}) {
         && p.words.includes(model) && part.words.some((w) => p.words.includes(w)));
       if (!hit) return null;
       ids.push(hit.id);
+      // "C6501S(6)": six of this piece to the set.
+      perSet.set(hit.id, part.count || 1);
     }
     return ids;
   };
@@ -200,7 +203,7 @@ function compareReturn(jsonInvoice, mssqlRecord, ctx = {}) {
     if (!itemId || !everOnRv.has(itemId)) {
       const pieces = piecesOfSet(r);
       if (pieces) {
-        for (const id of pieces) bump(id, 'returned', r.returnQty);
+        for (const id of pieces) bump(id, 'returned', (Number(r.returnQty) || 0) * (perSet.get(id) || 1));
         return { ...r, itemId: '', pieces };
       }
     }
@@ -219,7 +222,7 @@ function compareReturn(jsonInvoice, mssqlRecord, ctx = {}) {
   // The original ticket lists a set under the set's id, so its pieces are
   // not there to be counted: each piece starts at the set's quantity.
   for (const r of returned) {
-    for (const id of r.pieces || []) if (!origQty.has(id)) addOrig(id, r.originalQty);
+    for (const id of r.pieces || []) if (!origQty.has(id)) addOrig(id, (Number(r.originalQty) || 0) * (perSet.get(id) || 1));
   }
   // Other returns already made against the same sale have changed it too,
   // and RV shows the sale after all of them.
