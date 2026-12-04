@@ -131,6 +131,8 @@ function normalizeInvoice(rec) {
       name: toStr(bill.name1),
       cell: normalizePhone(bill.cell),
       home: normalizePhone(bill.home) || normalizePhone(bill.cell),
+      // False when the home box was left empty and the cell stands in for it.
+      homeGiven: Boolean(normalizePhone(bill.home)),
       email: toStr(bill.email || bill.email_1).toLowerCase(),
       billing: {
         address:  toStr(bill.address_1),

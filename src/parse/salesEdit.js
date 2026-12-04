@@ -726,6 +726,13 @@ function pickupDateFromRemarks(text, saleDate = '') {
   for (const m of String(text || '').matchAll(REMARKS_DATE_RE)) {
     const [, mm, sep, dd, yy] = m;
     if (Number(mm) < 1 || Number(mm) > 12 || Number(dd) < 1 || Number(dd) > 31) continue;
+    // A date that opens a new sentence and runs on into words is a dated
+    // note, not the pickup date: "NOT CLEAR for Pickup . 12/2 cust can't use
+    // nightstands." The pickup date ends its sentence, or is followed by
+    // where it is collected ("... 11/25/2026 from Waynesville Location").
+    const lead = m[0].slice(0, m[0].length - m[0].match(/\d{1,2}[-/.]\d{1,2}(?:[-/.]\d{2,4})?$/)[0].length);
+    const after = String(text).slice(m.index + m[0].length);
+    if (/\.\s*$/.test(lead) && /^\s+(?!(?:from|at|in|per)\b)[a-z]/i.test(after)) continue;
     let year;
     if (yy) {
       year = yy.length === 2 ? `20${yy}` : yy;

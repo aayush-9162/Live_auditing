@@ -573,6 +573,9 @@ body.sidebar-collapsed .sidebar-scroll-buttons { display: none; }
 .chip.ok    .chip-value { color: var(--green); }
 .chip.error .chip-value { color: var(--red); }
 
+.chip.chip-transfer .chip-value { font-size: 15px; white-space: nowrap; }
+.chip.chip-transfer:not(.ok):not(.error) .chip-value { color: var(--text-mute); font-weight: 500; }
+
 .chip.chip-gm { margin-left: auto; min-width: 140px; }
 .chip.chip-gm .chip-value { font-family: 'JetBrains Mono', monospace; }
 

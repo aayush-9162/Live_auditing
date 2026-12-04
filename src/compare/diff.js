@@ -52,7 +52,9 @@ function emailsAgree(ticket, rv) {
 function diffCustomer(a, b, out) {
   if (!namesMatch(a.name, b.name)) pushDiff(out, 'customer', 'name', a.name, b.name);
   if (!eqStr(a.cell, b.cell))      pushDiff(out, 'customer', 'cell', a.cell, b.cell);
-  if (!eqStr(a.home, b.home))      pushDiff(out, 'customer', 'home', a.home, b.home);
+  // No home number on the Ticket means there is nothing to hold RV to: RV
+  // keeps the one from the customer's earlier sales (same as the email).
+  if (a.homeGiven !== false && !eqStr(a.home, b.home)) pushDiff(out, 'customer', 'home', a.home, b.home);
   if (!emailsAgree(a.email, b.email)) pushDiff(out, 'customer', 'email', a.email, b.email);
 
   diffAddressBlock(a.billing  || {}, b.billing  || {}, 'billing',  out);
@@ -402,7 +404,17 @@ function diffItems(jsonItems, mssqlItems, out, link = null) {
     // Same text with the spaces in different places ("OT 1021" / "OT1021")
     // is the same product code.
     const run = (it) => [it.sku, it.cover, it.grade].filter(Boolean).join('').toLowerCase().replace(/[^a-z0-9]/g, '');
-    if (!bagsEqual(jBag, mBag) && run(j) !== run(m)) pushDiff(out, 'items', `${label}/sku+cover`, [j.sku, j.cover, j.grade].filter(Boolean).join(' '), [m.sku, m.cover, m.grade].filter(Boolean).join(' '));
+    // The store's own charges ("CFC HAUL AWAY FEE", item 1231044) are one
+    // stock line, already matched on its item id. The Ticket's SKU box for it
+    // is filled in loosely — the vendor code repeated in front ("CFC HAUL AWAY
+    // FEE"), or just "FEE" with the name in the description — so what the
+    // Ticket calls the charge only has to be found in what RV calls it.
+    const houseCharge = eqStr(j.ven, 'CFC') && eqStr(m.ven, 'CFC');
+    const chargeNamed = houseCharge && (() => {
+      const rvWords = new Set(productBag(m.sku, m.cover, m.grade, m.description));
+      return productBag(j.sku, j.cover, j.grade).filter((w) => w !== 'cfc').every((w) => rvWords.has(w));
+    })();
+    if (!chargeNamed && !bagsEqual(jBag, mBag) && run(j) !== run(m)) pushDiff(out, 'items', `${label}/sku+cover`, [j.sku, j.cover, j.grade].filter(Boolean).join(' '), [m.sku, m.cover, m.grade].filter(Boolean).join(' '));
     if (!softTextEqual(j.description, m.description))
                                                   pushDiff(out, 'items', `${label}/description`, j.description, m.description);
     if (m.salePrice !== undefined && !eqNum(j.salePrice, m.salePrice))
@@ -498,7 +510,11 @@ function linkTicketPackageLines(jsonInvoice, mssqlRecord, out) {
   const ticketPackageIds = new Set(ticketPackages.flatMap((p) => (p.itemIds || []).map(normalizeItemId)));
   for (const pkg of rvPackages) {
     if (pairs.some((p) => p.pkg === pkg)) continue;
-    const members = (pkg.itemIds || [])
+    // The package's lines. Looked up by the package they are marked as part
+    // of, because an id alone does not tell made-to-order pieces apart: a
+    // three-piece sectional is three lines all under "*CRAFUPH".
+    const marked = mssqlItems.filter((it) => it.packageKey && it.packageKey === pkg.key);
+    const members = marked.length ? marked : (pkg.itemIds || [])
       .map((id) => mssqlItems.find((it) => normalizeItemId(it.itemId) === normalizeItemId(id)))
       .filter(Boolean);
     // A package the Ticket lists piece by piece is paired up in diffPackages.
@@ -515,7 +531,13 @@ function linkTicketPackageLines(jsonInvoice, mssqlRecord, out) {
     for (const line of jsonItems) {
       if (takenLines.has(line) || line.packageKey) continue;
       const id = normalizeItemId(line.itemId);
-      if (id && rvItemIds.has(id)) continue;   // RV sells it as an ordinary line
+      // RV sells it as an ordinary line. A generic "*" id is shared by every
+      // made-to-order line of the brand, so there it has to be the same
+      // product, not just the same id.
+      const soldAsIs = id.startsWith('*')
+        ? mssqlItems.some((m) => itemKey(m) === itemKey(line))
+        : rvItemIds.has(id);
+      if (id && soldAsIs) continue;
       const words = skuAlternatives(line.sku).concat(productBag(line.cover, line.grade).map((w) => ({ words: [w] })));
       const coverage = (words.length && pieceWords.size)
         ? words.filter((a) => a.words.some(inPieces)).length / words.length
@@ -526,20 +548,20 @@ function linkTicketPackageLines(jsonInvoice, mssqlRecord, out) {
       if (!best || score > best.score) best = { line, coverage, score };
     }
     if (!best) continue;
-    pairs.push({ pkg, line: best.line, bare: '', coverage: best.coverage });
+    pairs.push({ pkg, line: best.line, bare: '', coverage: best.coverage, members });
     takenLines.add(best.line);
   }
 
-  for (const { pkg, line, bare, coverage } of pairs) {
+  for (const { pkg, line, bare, coverage, members } of pairs) {
     link.matchedRvPackages.add(pkg.key);
     link.jsonConsumed.add(itemKey(line));
     link.jsonIds.push(String(line.itemId));
-    for (const id of pkg.itemIds || []) {
-      const member = mssqlItems.find((it) => normalizeItemId(it.itemId) === normalizeItemId(id));
-      if (member) {
-        link.mssqlConsumed.add(itemKey(member));
-        link.mssqlIds.push(String(member.itemId));
-      }
+    const pieces = members || (pkg.itemIds || [])
+      .map((id) => mssqlItems.find((it) => normalizeItemId(it.itemId) === normalizeItemId(id)))
+      .filter(Boolean);
+    for (const member of pieces) {
+      link.mssqlConsumed.add(itemKey(member));
+      link.mssqlIds.push(String(member.itemId));
     }
 
     const label = pkg.label || pkg.key;
@@ -592,7 +614,28 @@ function linkTicketPackageLines(jsonInvoice, mssqlRecord, out) {
           [line.ven, line.sku, line.cover].filter(Boolean).join(' '), pkg.label);
         markDiff();
       }
-    } else if (coverage < 0.6) {
+    } else if (coverage >= 0.6) {
+      // The set's SKU names its pieces ("F934114/31P/32P") and RV has the
+      // same number of lines. If one named piece is not among them and one
+      // RV line is not among those named, RV has a different piece in its
+      // place — "F904114" where the Ticket says "F934114".
+      const parts = skuAlternatives(line.sku).filter((a) => a.fromSlash);
+      const has = (m, part) => {
+        const words = productBag(m.sku, m.cover, m.grade);
+        const text = [m.sku, m.cover, m.grade].filter(Boolean).join('').toLowerCase().replace(/[^a-z0-9]/g, '');
+        return part.words.some((w) => words.includes(w) || (w.length >= 3 && text.includes(w)));
+      };
+      if (parts.length >= 2 && parts.length === pieces.length) {
+        const notOnRv = parts.filter((part) => !pieces.some((m) => has(m, part)));
+        const notNamed = pieces.filter((m) => !parts.some((part) => has(m, part)));
+        if (notOnRv.length && notOnRv.length === notNamed.length) {
+          pushDiff(out, 'packages', `${label}/sku`,
+            notOnRv.map((part) => part.words[part.words.length - 1].toUpperCase()).join(', '),
+            notNamed.map((m) => [m.sku, m.description].filter(Boolean).join(' — ')).join(', '));
+          markDiff();
+        }
+      }
+    } else {
       // Paired on price alone: RV's label is only "PACKAGE SALE", so the
       // pieces are the only product text there is to hold the line against.
       const pieces = (pkg.itemIds || [])
@@ -842,13 +885,26 @@ function isDeliverySale(jsonInvoice, mssqlRecord) {
   return !dates.isPickup && /^delivery/i.test(String(dates.deliveryOption || ''));
 }
 
-// Returns true when the sale was looked at (it is a delivery), so a clean
-// result can be told from "not checked".
+// Returns what was found, for the summary on screen: whether the sale was
+// looked at at all (it is a delivery), and every store line with whether it
+// carries the mark — so a clean result can be told from "not checked", and
+// "nothing needed a transfer" from "two lines needed one and both have it".
 function diffTransfers(jsonInvoice, mssqlRecord, out) {
-  if (!isDeliverySale(jsonInvoice, mssqlRecord)) return false;
+  if (!isDeliverySale(jsonInvoice, mssqlRecord)) return { checked: false, lines: [] };
   const ticketLoc = new Map((jsonInvoice.items || []).map((it) => [normalizeItemId(it.itemId), it.loc]));
+  const lines = [];
   for (const m of mssqlRecord.items || []) {
-    const missing = (m.locRows || []).filter((r) => Number(r.qty) > 0 && isStoreLoc(r.loc) && !r.transfer);
+    const atStore = (m.locRows || []).filter((r) => Number(r.qty) > 0 && isStoreLoc(r.loc));
+    for (const r of atStore) {
+      lines.push({
+        itemId: m.itemId,
+        product: [m.ven, m.sku].filter(Boolean).join(' '),
+        qty: Number(r.qty) || 0,
+        place: String(r.detail || r.loc).replace(/\s+T$/, '').trim(),
+        marked: Boolean(r.transfer),
+      });
+    }
+    const missing = atStore.filter((r) => !r.transfer);
     if (!missing.length) continue;
     for (const r of missing) r.transferMissing = true;
     const places = [...new Set(missing.map((r) => String(r.detail || r.loc).trim()))];
@@ -858,7 +914,7 @@ function diffTransfers(jsonInvoice, mssqlRecord, out) {
       `delivery from store ${picked && picked !== stores ? `${stores} (Ticket: ${picked})` : stores} — needs T (transfer to ${WAREHOUSE_LOC})`,
       `${places.join(', ')} — no T`);
   }
-  return true;
+  return { checked: true, lines };
 }
 
 // A ticket that sells no goods, only a charge — "Add delivery to sale
@@ -891,13 +947,14 @@ function compareAddOn(jsonInvoice, mssqlRecord) {
   jsonInvoice.fees = { ...(jsonInvoice.fees || {}), deliveryCharge: charge };
   // Adding delivery to a sale is exactly when its store lines start to need
   // a transfer.
-  const transferChecked = diffTransfers(jsonInvoice, mssqlRecord, out);
+  const transfer = diffTransfers(jsonInvoice, mssqlRecord, out);
   return {
     matched: true,
     diffs: out,
     json: jsonInvoice,
     mssql: mssqlRecord,
-    transferChecked,
+    transferChecked: transfer.checked,
+    transfer,
     packageReconciled: { jsonIds: [], mssqlIds: [] },
   };
 }
@@ -918,6 +975,23 @@ function compare(jsonInvoice, mssqlRecord) {
   if (lines.length && !goods.length && billsACharge && !(jsonInvoice.packages || []).length) {
     return compareAddOn(jsonInvoice, mssqlRecord);
   }
+  // On a sale of goods, delivery can be billed in two places at once: the
+  // fee box (499.00) and a line added for the extra ("CFC DELIVERY FEE",
+  // 78.00). RV has one delivery charge for the lot (577.00) and never lists
+  // a charge among the goods, so such a line belongs with the fee, not with
+  // the items.
+  const feeLines = lines.filter(isChargeLine);
+  if (feeLines.length) {
+    const amount = (it) => (Number(it.extendedPrice) || 0) * (Number(it.qty) || 1);
+    const inBox = Number((jsonInvoice.fees || {}).deliveryCharge) || 0;
+    const onLines = feeLines.reduce((a, it) => a + amount(it), 0);
+    jsonInvoice.fees = { ...(jsonInvoice.fees || {}), deliveryCharge: Math.round((inBox + onLines) * 100) / 100 };
+    jsonInvoice.items = lines.filter((it) => !isChargeLine(it));
+    jsonInvoice.deliveryBilledAs = {
+      feeBox: inBox,
+      lines: feeLines.map((it) => ({ label: [it.ven, it.sku].filter(Boolean).join(' '), amount: amount(it) })),
+    };
+  }
   diffDeliveryVia(jsonInvoice, mssqlRecord, out);
   diffFees(jsonInvoice, mssqlRecord, out);
   diffCustomer(jsonInvoice.customer, mssqlRecord.customer, out);
@@ -928,13 +1002,14 @@ function compare(jsonInvoice, mssqlRecord) {
   linkSetLines(jsonInvoice, mssqlRecord, pkgLink);
   diffPackages(jsonInvoice.packages, mssqlRecord.packages, out, pkgLink, mssqlRecord.items);
   diffItems(jsonInvoice.items, mssqlRecord.items, out, pkgLink);
-  const transferChecked = diffTransfers(jsonInvoice, mssqlRecord, out);
+  const transfer = diffTransfers(jsonInvoice, mssqlRecord, out);
   return {
     matched: true,
     diffs: out,
     json: jsonInvoice,
     mssql: mssqlRecord,
-    transferChecked,
+    transferChecked: transfer.checked,
+    transfer,
     // Rows the two sides account for differently but agree on, via a package.
     packageReconciled: { jsonIds: pkgLink.jsonIds, mssqlIds: pkgLink.mssqlIds },
   };

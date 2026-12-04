@@ -497,6 +497,12 @@ function renderAudit(data) {
     ? `<div class="banner" style="margin-bottom:14px;background:var(--surface);border-color:var(--border-soft);"><b>Add-on ticket.</b> This ticket sells no goods — it only adds a charge of <code>$${num(addOn.charge)}</code> to sale <code>#${esc(mssql.salesNo || '—')}</code>, which was made earlier. So only the customer, the delivery details and the charge are checked${addOn.rvCharge + 0.005 < addOn.charge ? `; RV shows <code>$${num(addOn.rvCharge)}</code> for delivery, so the charge has not been added there yet` : ''}. The sale's own items and totals are not compared.</div>`
     : '';
 
+  // The ticket bills delivery in the fee box and again on a line of its own.
+  const billed = json.deliveryBilledAs;
+  const deliveryLinesBanner = billed
+    ? `<div class="banner" style="margin-bottom:14px;background:var(--surface);border-color:var(--border-soft);"><b>Delivery billed on a line.</b> This ticket charges delivery ${billed.feeBox ? `as a fee of $${num(billed.feeBox)} and ` : ''}on ${billed.lines.map((l) => `the line <code>${esc(l.label)}</code> ($${num(l.amount)})`).join(' and ')}. RV has one delivery charge, so ${billed.feeBox || billed.lines.length > 1 ? 'they are added up and ' : 'it is '}compared with that — $${num(json.fees.deliveryCharge)} in all — and the line is left out of the items.</div>`
+    : '';
+
   // RV put this ticket and another of the customer's through as one sale.
   const combined = (json.combinedWith || []);
   const combinedBanner = combined.length
@@ -507,6 +513,11 @@ function renderAudit(data) {
     ? `<div class="banner warn" style="margin-bottom:14px;"><b>Unrecognised delivery route.</b> The PDF says <code>${esc(data.deliveryViaLabel)}</code>, which doesn't map to a known RV DeliveryVia code — it is being compared as-is. Add it to <code>RV_DELIVERY_VIA_MAP</code> in <code>.env</code> to fix the comparison.</div>`
     : '';
 
+  // A delivery line picked from a store with no "T" on RV.
+  const noT = ((data.transfer && data.transfer.lines) || []).filter((l) => !l.marked);
+  const transferBanner = noT.length
+    ? `<div class="banner warn" style="margin-bottom:14px;"><b>Transfer not set.</b> This is a delivery and ${noT.length === 1 ? 'this line is' : 'these lines are'} picked from a store, so ${noT.length === 1 ? 'it needs' : 'they need'} a <code>T</code> (transfer to 999) in front of the location on RV: ${noT.map((l) => `<code>${esc(l.itemId)}</code> ${esc(l.product)} at <code>${esc(l.place)}</code>`).join('; ')}.</div>`
+    : '';
 
   $('#result').className = '';
   $('#result').innerHTML = `
@@ -529,19 +540,22 @@ function renderAudit(data) {
     ${uploadBanner}
     ${folderBanner}
     ${addOnBanner}
+    ${deliveryLinesBanner}
     ${combinedBanner}
     ${laterReturnBanner}
     ${printsBanner}
     ${receiptBanner}
     ${viaBanner}
+    ${transferBanner}
     ${ret ? returnPanel(data) : ''}
 
     <div class="summary-chips">
       ${chip('Customer', grpCount('customer'))}
       ${chip('Dates',    grpCount('dates'))}
       ${chip('Totals',   grpCount('totals'))}
-      ${chip('Items',    grpCount('items'))}
-      ${(cardJson.packages || []).length || (cardRv.packages || []).length ? chip('Packages', grpCount('packages')) : ''}
+      ${chip((cardJson.packages || []).length || (cardRv.packages || []).length ? 'Items + Pkg' : 'Items',
+        grpCount('items') + grpCount('packages') - diffs.filter(isTransferDiff).length)}
+      ${transferChip(data)}
       ${viaChip(mssql.deliveryVia, ret ? null : data.expectedDeliveryVia)}
       ${gmChip(mssql.totals)}
     </div>
@@ -965,6 +979,45 @@ function chip(label, count) {
     <div class="chip ${cls}">
       <span class="chip-label">${esc(label)}</span>
       <span class="chip-value">${count}</span>
+    </div>`;
+}
+
+// The transfer check, always on screen. On a delivery, a line picked from a
+// store (001 / 002) has to be marked "T" on RV — transfer to the warehouse,
+// 999. The chip says how many lines need the mark and whether each has it:
+//   "T ✓ 2 of 2"   both store lines are marked
+//   "✗ 1 no T"      one store line is not set to transfer
+//   "none needed"  a delivery with nothing coming from a store
+//   "n/a"          a pickup or a return — not checked
+const isTransferDiff = (d) => d.group === 'items' && /\/transfer$/.test(String(d.field));
+
+function transferChip(data) {
+  const t = data.transfer || { checked: false, lines: [] };
+  const lines = t.lines || [];
+  const missing = lines.filter((l) => !l.marked);
+  const list = (rows) => rows.map((l) => `${l.itemId} ${l.product} — ${l.marked ? 'T ' : ''}${l.place}${l.marked ? '' : ' (no T)'}`).join('\n');
+  let cls = '';
+  let value = 'n/a';
+  let title = data.returnAudit
+    ? 'Not checked on a return ticket.'
+    : 'Not a delivery, so no line has to transfer to 999.';
+  if (t.checked && !lines.length) {
+    value = 'none needed';
+    title = 'Delivery, and no line is picked from a store (001 / 002), so nothing has to transfer to 999.';
+  } else if (t.checked && !missing.length) {
+    cls = 'ok';
+    value = `T ✓ ${lines.length} of ${lines.length}`;
+    title = `Every line picked from a store is marked T (transfer to 999):\n${list(lines)}`;
+  } else if (t.checked) {
+    cls = 'error';
+    value = `✗ ${missing.length} no T`;
+    title = `Picked from a store for a delivery but not marked T (transfer to 999):\n${list(missing)}`
+      + (lines.length > missing.length ? `\n\nMarked correctly:\n${list(lines.filter((l) => l.marked))}` : '');
+  }
+  return `
+    <div class="chip chip-transfer ${cls}" title="${esc(title)}">
+      <span class="chip-label">Transfer (T)</span>
+      <span class="chip-value">${esc(value)}</span>
     </div>`;
 }
 
