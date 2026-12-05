@@ -698,6 +698,35 @@ function linkPackageMembers(rows) {
     const above = runs.filter((r) => r.end < i).sort((a, b) => b.end - a.end)[0];
     claim(pkg, (above || runs[0]).members);
   }
+
+  // Or the roll-up is printed in the middle of its own lines: a stocked set is
+  // keyed in as the package and re-priced to cover the whole sale, so the
+  // lines entered before it and the ones after it all share its price
+  // ("sofa, loveseat, recliner, nightstand, *PKG1209698 4,208.54, headboard,
+  // rails, care plan, delivery, nightstand"). Take the unclaimed lines on both
+  // sides of it, nearest first, when exactly one such stretch adds up.
+  for (let i = 0; i < rows.length; i++) {
+    const pkg = rows[i];
+    if (!pkg.__is_package || pkg.__member_item_ids.length) continue;
+    const target = Number(pkg.sale_price) || 0;
+    if (target <= 0) continue;
+
+    const free = (row) => !row.__is_package && !row.__package_of;
+    const above = [];
+    for (let j = i - 1; j >= 0 && free(rows[j]); j--) if (!isFee(rows[j])) above.push(rows[j]);
+    const below = [];
+    for (let j = i + 1; j < rows.length && free(rows[j]); j++) if (!isFee(rows[j])) below.push(rows[j]);
+
+    const price = (list) => list.reduce((s, r) => s + (Number(r.sale_price) || 0), 0);
+    const fits = [];
+    for (let a = 1; a <= above.length; a++) {
+      for (let b = 1; b <= below.length; b++) {
+        const members = [...above.slice(0, a).reverse(), ...below.slice(0, b)];
+        if (Math.abs(price(members) - target) < 0.01) fits.push(members);
+      }
+    }
+    if (fits.length === 1) claim(pkg, fits[0]);
+  }
 }
 
 // RV records a pickup's delivery-date field as the literal "ASAP" even when a

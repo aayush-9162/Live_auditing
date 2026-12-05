@@ -354,8 +354,31 @@ function pickCandidates(items, customerName, mode = 'any') {
   const near = misspeltSurnameCandidates(items, customerName);
   if (near.length) {
     console.log(`sales-edit: "${customerName}" matched "${near[0].name}" allowing one wrong letter in the surname`);
+    return near;
   }
-  return near;
+
+  const given = givenNameOnlyCandidates(items, customerName);
+  if (given.length) {
+    console.log(`sales-edit: "${customerName}" matched "${given[0].name}" on the first name alone`);
+  }
+  return given;
+}
+
+// First-name-only match, for a surname the two systems disagree on entirely.
+// The Ticket was written for "Seth Allen"; his ID reads Seth Allen Smith, so
+// the sale went into RV — and its folder — as "2330190 SETH SMITH". Weaker
+// still than a shared surname, so it is used only when exactly one candidate
+// starts with that first name, and (like every weak match) the audit then
+// insists the address or a phone number agrees before accepting the sale.
+function givenNameOnlyCandidates(items, customerName) {
+  const want = nameTokens(customerName);
+  const first = want[0];
+  if (want.length < 2 || !first || first.length < 3) return [];
+  const hits = items.filter((f) => {
+    const words = nameTokens(f.name).filter((t) => !/^\d+$/.test(t));
+    return words[0] === first;
+  });
+  return hits.length === 1 ? hits : [];
 }
 
 // True when two words differ by a single letter — one changed, added or

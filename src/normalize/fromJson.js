@@ -273,6 +273,9 @@ function normalizeInvoice(rec) {
         // "999" (warehouse), "S1" / "S2" (a store floor), "SO" (special
         // order). A line split across places lists each.
         loc: [...new Set([].concat(it.locs || [], it.loc || []).map((v) => toStr(v).toUpperCase()).filter(Boolean))].join(', '),
+        // Ticked "Took With": the customer carried this line out of the store
+        // themselves, even if the rest of the sale is being delivered.
+        tookWith: Boolean(it.tw),
       }));
       // Mirror the RV-side aggregation: if the same numeric itemId appears
       // on multiple rows (each qty=1), collapse to a single row with summed
@@ -301,6 +304,7 @@ function normalizeInvoice(rec) {
           g.extendedPrice = (Number(g.extendedPrice) || 0) + (Number(it.extendedPrice) || 0);
           if (!g.packageKey && it.packageKey) g.packageKey = it.packageKey;
           g.loc = [...new Set(`${g.loc || ''}, ${it.loc || ''}`.split(/,\s*/).filter(Boolean))].join(', ');
+          if (it.tookWith) g.tookWith = true;
         }
       }
       return [...groups.values()];

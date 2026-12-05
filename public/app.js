@@ -412,6 +412,22 @@ function renderAudit(data) {
 
   // Compute a stable item ordering: JSON's items first (in order), then any
   // RV-only items at the end. Both side cards render this same sequence.
+  // A generic "*" line is keyed on its product text, which the two sides
+  // write differently ("186B-SR4836" / "186B SR4836 CAROLINA CROSSING"). Where
+  // the comparison paired two such lines, RV's takes the Ticket's key so both
+  // cards show them as one line.
+  const pairKey = new Map((data.itemPairs || []).map((p) => [p.mssql, p.json]));
+  for (const it of cardRv.items || []) {
+    const k = itemKeyFor(it);
+    if (pairKey.has(k)) it.__key = pairKey.get(k);
+  }
+  // A mismatch names its line the Ticket's way ("*signuph 2920439"), which is
+  // not the key. Keep the name for each key so the cards can find their own.
+  itemDiffLabels = new Map();
+  for (const it of [...(cardJson.items || []), ...(cardRv.items || [])]) {
+    const k = itemKeyFor(it);
+    if (k && !itemDiffLabels.has(k)) itemDiffLabels.set(k, itemDiffLabel(it));
+  }
   const itemOrder = computeItemOrder(cardJson.items, cardRv.items);
   // Rows a package already accounts for. The Ticket books the package on one
   // line and RV explodes it into components, so each side is legitimately
@@ -514,7 +530,7 @@ function renderAudit(data) {
     : '';
 
   // A delivery line picked from a store with no "T" on RV.
-  const noT = ((data.transfer && data.transfer.lines) || []).filter((l) => !l.marked);
+  const noT = ((data.transfer && data.transfer.lines) || []).filter((l) => !l.marked && !l.tookWith);
   const transferBanner = noT.length
     ? `<div class="banner warn" style="margin-bottom:14px;"><b>Transfer not set.</b> This is a delivery and ${noT.length === 1 ? 'this line is' : 'these lines are'} picked from a store, so ${noT.length === 1 ? 'it needs' : 'they need'} a <code>T</code> (transfer to 999) in front of the location on RV: ${noT.map((l) => `<code>${esc(l.itemId)}</code> ${esc(l.product)} at <code>${esc(l.place)}</code>`).join('; ')}.</div>`
     : '';
@@ -943,12 +959,24 @@ function termsText(t) {
 // sku+cover for star/generic items so parsing differences don't break match.
 function itemKeyFor(it) {
   if (!it) return '';
+  if (it.__key) return it.__key;          // paired with a Ticket line, see renderResult
   const raw = String(it.itemId || '').trim().toLowerCase();
   const id = raw && /^\d+$/.test(raw) ? (raw.replace(/^0+/, '') || '0') : raw;
   if (id && !id.startsWith('*')) return id;
   const sig = [it.sku, it.cover].filter(Boolean).join(' ').toLowerCase().replace(/[^a-z0-9]/g, '');
   if (id) return sig ? `${id}|${sig}` : id;
   return sig;
+}
+
+// How the comparison names a line in a mismatch — the backend's itemLabel:
+// the item id, or id + SKU for a generic "*" id shared by many products.
+let itemDiffLabels = new Map();
+function itemDiffLabel(it) {
+  const raw = String(it.itemId || '').trim().toLowerCase();
+  const id = raw && /^\d+$/.test(raw) ? (raw.replace(/^0+/, '') || '0') : raw;
+  const sku = String(it.sku || '').trim();
+  if (id && !id.startsWith('*')) return id;
+  return id ? `${id} ${sku}`.trim() : sku || '?';
 }
 
 function computeItemOrder(jsonItems, mssqlItems) {
@@ -993,9 +1021,12 @@ const isTransferDiff = (d) => d.group === 'items' && /\/transfer$/.test(String(d
 
 function transferChip(data) {
   const t = data.transfer || { checked: false, lines: [] };
-  const lines = t.lines || [];
+  // A line the customer took with them stays at the store and needs no T.
+  const taken = (t.lines || []).filter((l) => l.tookWith);
+  const lines = (t.lines || []).filter((l) => !l.tookWith);
   const missing = lines.filter((l) => !l.marked);
-  const list = (rows) => rows.map((l) => `${l.itemId} ${l.product} — ${l.marked ? 'T ' : ''}${l.place}${l.marked ? '' : ' (no T)'}`).join('\n');
+  const list = (rows) => rows.map((l) => `${l.itemId} ${l.product} — ${l.marked ? 'T ' : ''}${l.place}${l.marked ? '' : (l.tookWith ? ' (took with — no T needed)' : ' (no T)')}`).join('\n');
+  const takenNote = taken.length ? `\n\nTook with, so no transfer:\n${list(taken)}` : '';
   let cls = '';
   let value = 'n/a';
   let title = data.returnAudit
@@ -1003,16 +1034,18 @@ function transferChip(data) {
     : 'Not a delivery, so no line has to transfer to 999.';
   if (t.checked && !lines.length) {
     value = 'none needed';
-    title = 'Delivery, and no line is picked from a store (001 / 002), so nothing has to transfer to 999.';
+    title = taken.length
+      ? `Delivery, and the only store line${taken.length > 1 ? 's were' : ' was'} taken by the customer, so nothing has to transfer to 999.${takenNote}`
+      : 'Delivery, and no line is picked from a store (001 / 002), so nothing has to transfer to 999.';
   } else if (t.checked && !missing.length) {
     cls = 'ok';
     value = `T ✓ ${lines.length} of ${lines.length}`;
-    title = `Every line picked from a store is marked T (transfer to 999):\n${list(lines)}`;
+    title = `Every line picked from a store for delivery is marked T (transfer to 999):\n${list(lines)}${takenNote}`;
   } else if (t.checked) {
     cls = 'error';
     value = `✗ ${missing.length} no T`;
     title = `Picked from a store for a delivery but not marked T (transfer to 999):\n${list(missing)}`
-      + (lines.length > missing.length ? `\n\nMarked correctly:\n${list(lines.filter((l) => l.marked))}` : '');
+      + (lines.length > missing.length ? `\n\nMarked correctly:\n${list(lines.filter((l) => l.marked))}` : '') + takenNote;
   }
   return `
     <div class="chip chip-transfer ${cls}" title="${esc(title)}">
@@ -1460,8 +1493,9 @@ function renderItemsSection(items, itemOrder, diffSet, pkgView = {}) {
 }
 
 function itemHasAnyDiff(key, diffSet) {
+  const name = itemDiffLabels.get(key) || key;
   for (const f of diffSet) {
-    if (f.startsWith(`items/${key}/`) || f === `items/missing-in-mssql:${key}` || f === `items/missing-in-json:${key}`) {
+    if (f.startsWith(`items/${name}/`) || f === `items/missing-in-mssql:${name}` || f === `items/missing-in-json:${name}`) {
       return true;
     }
   }
@@ -1472,19 +1506,19 @@ function itemHasAnyDiff(key, diffSet) {
 // when it was written ("999", "S1", "SO"); RV has a location per row, with
 // the transfer mark shown in front ("T 001 R1B00").
 function itemLocation(it) {
-  if (!Array.isArray(it.locRows)) return it.loc || '';
+  if (!Array.isArray(it.locRows)) return [it.loc, it.tookWith ? '(took with)' : ''].filter(Boolean).join(' ');
   const seen = [];
   for (const r of it.locRows) {
     const place = String(r.detail || r.loc || '').replace(/\s+T$/, '').trim();
     if (!place || !(Number(r.qty) > 0)) continue;
-    const text = `${r.transfer ? 'T ' : ''}${place}${r.transferMissing ? ' (no T)' : ''}`;
+    const text = `${r.transfer ? 'T ' : ''}${place}${r.transferMissing ? ' (no T)' : (r.tookWith ? ' (took with)' : '')}`;
     if (!seen.includes(text)) seen.push(text);
   }
   return seen.join(', ');
 }
 
 function renderItemBlock(it, key, diffSet) {
-  const prefix = `items/${key}`;
+  const prefix = `items/${itemDiffLabels.get(key) || key}`;
   const skuCoverDiff = diffSet.has(`${prefix}/sku+cover`);
 
   const rows = [
@@ -1517,7 +1551,7 @@ function renderItemBlock(it, key, diffSet) {
   return `
     <div class="item-block${it.isTransfer ? ' is-transfer' : ''}">
       <div class="item-block-head">
-        <span class="item-block-title">Item${packageBadge}${backOrderBadge}${transferBadge}</span>
+        <span class="item-block-title">Item${packageBadge}${backOrderBadge}${transferBadge}${it.tookWith ? '<span class="package-badge" title="Marked Took With on the Ticket: the customer carried it out, so it needs no transfer">TOOK WITH</span>' : ''}</span>
         <span class="item-block-id">${esc(it.itemId || it.sku || key)}</span>
       </div>
       ${fieldsHtml}

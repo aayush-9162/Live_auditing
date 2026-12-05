@@ -307,6 +307,9 @@ function diffItems(jsonItems, mssqlItems, out, link = null) {
   scored.sort((a, b) => b.score - a.score);
   const usedJ = new Set();
   const usedM = new Set();
+  // The pairs made here are passed on, so the screen can show the two lines
+  // as one instead of each "(not on this side)".
+  const paired = (kj, km) => { if (link) (link.itemPairs = link.itemPairs || []).push({ json: kj, mssql: km }); };
   for (const { kj, km } of scored) {
     if (usedJ.has(kj) || usedM.has(km)) continue;
     usedJ.add(kj);
@@ -314,6 +317,20 @@ function diffItems(jsonItems, mssqlItems, out, link = null) {
     const m = mMap.get(km);
     mMap.delete(km);
     mMap.set(kj, m);
+    paired(kj, km);
+  }
+  // What is left shares nothing in the SKU. But if a generic id still has one
+  // line over on each side, they are the same line keyed in differently — the
+  // Ticket's "2920439" (sleeper) against RV's "PC2920438" (sofa). Pair them so
+  // it reads as one line whose SKU differs, not a line missing on both sides.
+  for (const star of new Set(looseJ.map(starOf))) {
+    const restJ = looseJ.filter((k) => starOf(k) === star && !usedJ.has(k));
+    const restM = looseM.filter((k) => starOf(k) === star && !usedM.has(k));
+    if (restJ.length !== 1 || restM.length !== 1) continue;
+    const m = mMap.get(restM[0]);
+    mMap.delete(restM[0]);
+    mMap.set(restJ[0], m);
+    paired(restJ[0], restM[0]);
   }
 
   const seen = new Set();
@@ -389,7 +406,28 @@ function diffItems(jsonItems, mssqlItems, out, link = null) {
       // Both descriptions are typed by hand, each in its own shorthand ("LAF
       // PWR RECLINER P3" / "LAF PWR REC W/PWR HDRST & LUMB"), so they are
       // held to saying the same thing rather than the same words.
-      if (!softTextEqual(j.description, m.description) && !sameThingInShorthand(j.description, m.description)) {
+      // The collection name can sit on either line: the Ticket describes
+      // "CAROLINA CROSSING SERVER BLACK" where RV has the product "186B SR4836
+      // CAROLINA CROSSING" and the description "SERVER BLACK W/ANT HONEY
+      // TOPS". Words of a description already on the other side's product
+      // line have been said, so only the rest has to agree.
+      const sameDesc = (a, b) => softTextEqual(a, b) || sameThingInShorthand(a, b);
+      const plain = (text) => String(text || '').toLowerCase().replace(/[^a-z0-9 ]+/g, ' ').split(/\s+/).filter(Boolean);
+      const descAgrees = () => {
+        if (sameDesc(j.description, m.description)) return true;
+        const onRvLine = new Set(rvWords);
+        const onTicketLine = new Set(productBag(j.sku, j.cover, j.grade));
+        const jAll = plain(j.description);
+        const mAll = plain(m.description);
+        const jRest = jAll.filter((w) => !onRvLine.has(w));
+        const mRest = mAll.filter((w) => !onTicketLine.has(w));
+        // Nothing was said on the other line: the descriptions simply differ.
+        if (jRest.length === jAll.length && mRest.length === mAll.length) return false;
+        // A description wholly on the other product line leaves nothing over.
+        if (!jRest.length || !mRest.length) return true;
+        return sameDesc(jRest.join(' '), mRest.join(' '));
+      };
+      if (!descAgrees()) {
         pushDiff(out, 'items', `${label}/description`, j.description, m.description);
       }
       continue;
@@ -494,6 +532,17 @@ function linkTicketPackageLines(jsonInvoice, mssqlRecord, out) {
     if (!bare) continue;
     const line = jsonItems.find((it) => normalizeItemId(it.itemId) === bare);
     if (!line) continue;                       // style (a), or genuinely absent
+    // The line is one of several in a Ticket package, and RV's package holds
+    // those other lines as well: a stocked set was keyed in as the package and
+    // re-priced to cover the lot ("*PKG1209698" at 4,208.54 over a sofa, a
+    // loveseat, a recliner, two nightstands and the bed's own two pieces).
+    // That is the Ticket's package, paired in diffPackages; the set line is
+    // matched to its pieces in linkSetLines.
+    if (line.packageKey) {
+      const memberIds = new Set((pkg.itemIds || []).map(normalizeItemId));
+      const beside = jsonItems.filter((it) => it !== line && it.packageKey === line.packageKey);
+      if (beside.some((it) => memberIds.has(normalizeItemId(it.itemId)))) continue;
+    }
     pairs.push({ pkg, line, bare });
     takenLines.add(line);
   }
@@ -892,19 +941,36 @@ function isDeliverySale(jsonInvoice, mssqlRecord) {
 function diffTransfers(jsonInvoice, mssqlRecord, out) {
   if (!isDeliverySale(jsonInvoice, mssqlRecord)) return { checked: false, lines: [] };
   const ticketLoc = new Map((jsonInvoice.items || []).map((it) => [normalizeItemId(it.itemId), it.loc]));
+  // A line the Ticket has as "Took With" left the store with the customer.
+  // It is not going on the truck, so it stays at the store location with no
+  // "T" — on a sale whose other lines are delivered and do need one. Only as
+  // many units as the Ticket says were taken are let off.
+  const takenQty = new Map();
+  for (const it of jsonInvoice.items || []) {
+    if (!it.tookWith) continue;
+    const id = normalizeItemId(it.itemId);
+    takenQty.set(id, (takenQty.get(id) || 0) + (Number(it.qty) || 0));
+  }
   const lines = [];
   for (const m of mssqlRecord.items || []) {
+    const id = normalizeItemId(m.itemId);
     const atStore = (m.locRows || []).filter((r) => Number(r.qty) > 0 && isStoreLoc(r.loc));
+    let taken = takenQty.get(id) || 0;
+    const missing = [];
     for (const r of atStore) {
+      const tookWith = !r.transfer && taken >= (Number(r.qty) || 0) && taken > 0;
+      if (tookWith) taken -= Number(r.qty) || 0;
+      else if (!r.transfer) missing.push(r);
+      r.tookWith = tookWith;
       lines.push({
         itemId: m.itemId,
         product: [m.ven, m.sku].filter(Boolean).join(' '),
         qty: Number(r.qty) || 0,
         place: String(r.detail || r.loc).replace(/\s+T$/, '').trim(),
         marked: Boolean(r.transfer),
+        tookWith,
       });
     }
-    const missing = atStore.filter((r) => !r.transfer);
     if (!missing.length) continue;
     for (const r of missing) r.transferMissing = true;
     const places = [...new Set(missing.map((r) => String(r.detail || r.loc).trim()))];
@@ -1012,6 +1078,8 @@ function compare(jsonInvoice, mssqlRecord) {
     transfer,
     // Rows the two sides account for differently but agree on, via a package.
     packageReconciled: { jsonIds: pkgLink.jsonIds, mssqlIds: pkgLink.mssqlIds },
+    // Generic "*" lines matched although the two sides key them differently.
+    itemPairs: pkgLink.itemPairs || [],
   };
 }
 
