@@ -338,7 +338,11 @@ function surnameOnlyCandidates(items, customerName) {
 // "weak" is only the fallbacks. The lookup runs every location on strong
 // before it lets any location answer on weak — otherwise a sale that has
 // simply been moved is "found" as the one other customer with that surname.
-function pickCandidates(items, customerName, mode = 'any') {
+//
+// `allowGiven` lets the weakest fallback — the first name alone — answer. That
+// is only sound among one day's handful of sales, never among the hundreds of
+// closed-out ones, where some other "LORI" is always the only one.
+function pickCandidates(items, customerName, mode = 'any', allowGiven = false) {
   const matched = items
     .filter((f) => nameMatchScore(f.name, customerName) > 0)
     .sort(byNameThenRecency(customerName));
@@ -357,7 +361,7 @@ function pickCandidates(items, customerName, mode = 'any') {
     return near;
   }
 
-  const given = givenNameOnlyCandidates(items, customerName);
+  const given = allowGiven ? givenNameOnlyCandidates(items, customerName) : [];
   if (given.length) {
     console.log(`sales-edit: "${customerName}" matched "${given[0].name}" on the first name alone`);
   }
@@ -489,7 +493,9 @@ async function salesInFolder(container, customerName, opts = {}, tag = {}) {
   const loose = pickCandidates(salesEditPdfs(kids, customerName), customerName, mode)[0];
   if (loose) return { ...loose, folderName: container.name, ...marked };
 
-  return firstWithAlternates(pickCandidates(kids.filter(isDir), customerName, mode), customerName, opts, marked);
+  // A first name on its own is only taken from a day folder.
+  const allowGiven = Boolean(tag.dayFolder);
+  return firstWithAlternates(pickCandidates(kids.filter(isDir), customerName, mode, allowGiven), customerName, opts, marked);
 }
 
 async function firstWithAlternates(saleFolders, customerName, opts, tag = {}) {
@@ -563,7 +569,20 @@ async function findViaFolder(customerName, opts = {}) {
       console.warn(`sales-edit: could not list root ${root}: ${e.message}`);
     }
   }
-  return firstWithAlternates(pickCandidates(folders, customerName, opts.match || 'any'), customerName, opts,
+  let picked = pickCandidates(folders, customerName, opts.match || 'any');
+  // A first name alone says nothing among every closed-out sale. Among the
+  // ones whose folder was made on the ticket's own day it says as much as it
+  // did in the day folder they were moved out of ("2330190 SETH SMITH" for a
+  // ticket written as Seth Allen, once "W DEC 04" has been closed out).
+  if (!picked.length && opts.match === 'weak' && opts.date) {
+    const from = Date.parse(`${opts.date}T04:00:00Z`);          // midnight, US Eastern
+    const sameDay = folders.filter((f) => {
+      const made = Date.parse(f.createdTime || '');
+      return made >= from && made < from + 26 * 3600 * 1000;
+    });
+    picked = pickCandidates(sameDay, customerName, 'weak', true);
+  }
+  return firstWithAlternates(picked, customerName, opts,
     opts.match === 'weak' ? { weakMatch: true } : {});
 }
 
@@ -621,7 +640,7 @@ async function findSalesEditPdf(customerName, { store = '', date = '', invoiceId
       }
     }
     // 4. The flat roots, for sales whose day has been closed out.
-    add(await findViaFolder(customerName, opts));
+    add(await findViaFolder(customerName, { ...opts, date }));
 
     if (!found.length) return null;
     const [first, ...rest] = found;
@@ -666,6 +685,12 @@ async function findSalesEditPdf(customerName, { store = '', date = '', invoiceId
   // store says more than a surname among the closed-out sales does (the sale
   // may be under the husband's or wife's first name). Either way the audit
   // makes a weak match prove itself on the address or a phone number.
+  //
+  // Not, though, when the customer's own folder is sitting in the day folder
+  // with no SALES EDIT in it yet ("1317010 LORI TALMAGE Hold for cover
+  // reselction"): the sale is known and its paperwork is simply not filed, so
+  // somebody else's sale with a similar name is not the answer.
+  if (await findSaleFolderWithoutEdit(customerName, { store, date }).catch(() => null)) return null;
   const weak = await walk({ match: 'weak' });
   if (weak && weak.dayFolder) return weak;
   return (await atOtherStore('weak')) || weak;

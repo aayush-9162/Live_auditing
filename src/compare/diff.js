@@ -70,6 +70,10 @@ function diffAddressBlock(a, b, group, out) {
     if (!eqAddr(a.address, b.address))   pushDiff(out, 'customer', `${group}.address`,  a.address,  b.address);
     if (!eqAddr(a.address2, b.address2)) pushDiff(out, 'customer', `${group}.address2`, a.address2, b.address2);
   }
+  // An address still to come ("FORTHCOMING") has no town or ZIP on either
+  // side. RV prints the state for it all the same (", NC"), which is RV's own
+  // default and not something the Ticket left out.
+  if (!a.city && !a.state && !a.zip && !b.city && !b.zip) return;
   if (!eqCity(a.city, b.city))         pushDiff(out, 'customer', `${group}.city`,     a.city,     b.city);
   if (!eqStr(a.state, b.state))        pushDiff(out, 'customer', `${group}.state`,    a.state,    b.state);
   if (!eqStr(a.zip, b.zip))            pushDiff(out, 'customer', `${group}.zip`,      a.zip,      b.zip);
@@ -298,7 +302,12 @@ function diffItems(jsonItems, mssqlItems, out, link = null) {
       const j = jMap.get(kj);
       const m = mMap.get(km);
       const rvWords = new Set(productBag(m.sku, m.cover, m.grade));
-      const skuHits = productBag(j.sku).filter((w) => rvWords.has(w)).length;
+      let skuHits = productBag(j.sku).filter((w) => rvWords.has(w)).length;
+      // RV can run the SKU together where the Ticket spaces it: "7127 09BD"
+      // is "712709BD". Then no word of it matches, but the text does.
+      const skuRun = String(j.sku || '').toLowerCase().replace(/[^a-z0-9]/g, '');
+      const rvRun = [m.sku, m.cover, m.grade].filter(Boolean).join('').toLowerCase().replace(/[^a-z0-9]/g, '');
+      if (skuRun.length >= 4 && rvRun.includes(skuRun)) skuHits = Math.max(skuHits, productBag(j.sku).length);
       if (!skuHits) continue;
       const allHits = productBag(j.sku, j.cover, j.grade).filter((w) => rvWords.has(w)).length;
       scored.push({ kj, km, score: skuHits * 10 + allHits });
@@ -396,7 +405,12 @@ function diffItems(jsonItems, mssqlItems, out, link = null) {
         : [];
       const coverCode = coverWords.map((w) => w.slice(0, 3)).join('');
       const coverOnRv = coverCode.length >= 6 && rvWords.includes(coverCode);
-      const said = productBag(j.sku).concat(coverOnRv ? [] : productBag(j.cover));
+      // The SKU alone can be spaced differently too, with RV's own words
+      // between it and the cover: "4045 01" + "1703 58/2651 58" against
+      // "404501 ARLO 1703 58/2651 58".
+      const skuRun = String(j.sku || '').toLowerCase().replace(/[^a-z0-9]/g, '');
+      const skuOnRv = skuRun.length >= 4 && rvRun.includes(skuRun);
+      const said = (skuOnRv ? [] : productBag(j.sku)).concat(coverOnRv ? [] : productBag(j.cover));
       const missing = (textOnRv ? [] : said.filter((w) => !onRv(w)))
         .concat(productBag(j.grade).filter((g) => !gradeOnRv(g)));
       if (missing.length) {
@@ -575,7 +589,15 @@ function linkTicketPackageLines(jsonInvoice, mssqlRecord, out) {
     // so a word also counts when it sits inside the pieces' text as a whole.
     const pieceRun = members.flatMap((m) => [m.ven, m.sku, m.cover, m.grade]).filter(Boolean)
       .join('').toLowerCase().replace(/[^a-z0-9]/g, '');
-    const inPieces = (w) => pieceWords.has(w) || (w.length >= 3 && pieceRun.includes(w));
+    // A sectional is ordered under one code for the whole group, the series
+    // number with a layout on the end: "PC48504S2" for the pieces
+    // "PC4850416", "PC4850434" and "PC4850449". Such a word is spelled out by
+    // the pieces when all of them start with it, less its last two characters.
+    const pieceCodes = members.map((m) => productBag(m.sku).length
+      ? String(m.sku).toLowerCase().split(/[^a-z0-9]+/).filter(Boolean)[0] : '');
+    const seriesOfPieces = (w) => w.length >= 7 && /\d/.test(w) && members.length >= 2
+      && pieceCodes.every((code) => code.startsWith(w.slice(0, -2)));
+    const inPieces = (w) => pieceWords.has(w) || (w.length >= 3 && pieceRun.includes(w)) || seriesOfPieces(w);
     let best = null;
     for (const line of jsonItems) {
       if (takenLines.has(line) || line.packageKey) continue;
@@ -687,14 +709,14 @@ function linkTicketPackageLines(jsonInvoice, mssqlRecord, out) {
     } else {
       // Paired on price alone: RV's label is only "PACKAGE SALE", so the
       // pieces are the only product text there is to hold the line against.
-      const pieces = (pkg.itemIds || [])
-        .map((id) => mssqlItems.find((it) => normalizeItemId(it.itemId) === normalizeItemId(id)))
-        .filter(Boolean)
+      // (Each piece as it is, not looked up by id: made-to-order pieces all
+      // share one generic id and would read as the first one three times.)
+      const pieceText = pieces
         .map((m) => [m.ven, m.sku].filter(Boolean).join(' '))
         .join(' + ');
-      if (pieces) {
+      if (pieceText) {
         pushDiff(out, 'packages', `${label}/sku`,
-          [line.ven, line.sku, line.cover].filter(Boolean).join(' '), pieces);
+          [line.ven, line.sku, line.cover].filter(Boolean).join(' '), pieceText);
         markDiff();
       }
     }

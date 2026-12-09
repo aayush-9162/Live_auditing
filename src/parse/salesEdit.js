@@ -189,6 +189,15 @@ function readAddressColumn(parts) {
       out.zip = csz[3];
       return;
     }
+    // A ship-to address that is not known yet ("FORTHCOMING") still prints
+    // its town line, with the town and ZIP empty: ", NC". That is the state,
+    // not a second address line.
+    const stateOnly = value.match(/^,\s*([A-Za-z]{2})(?:\s+(\d{5}(?:-\d{4})?))?$/);
+    if (stateOnly) {
+      out.state = stateOnly[1].toUpperCase();
+      out.zip = stateOnly[2] || '';
+      return;
+    }
     rest.push(value);
   });
   out.address = rest[0] || '';
