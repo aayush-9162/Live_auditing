@@ -395,6 +395,8 @@ function renderAudit(data) {
   const totalReal = diffs.filter((d) => d.field !== '_note').length;
 
   const diffSet = new Set(diffs.map((d) => `${d.group}/${d.field}`));
+  // Which boxes of a line a SKU/cover mismatch is about, when it says.
+  for (const d of diffs) for (const part of d.only || []) diffSet.add(`${d.group}/${d.field}:${part}`);
 
   // A return ticket is judged on its own lines in the return panel, so the
   // side cards drop the item lists (which would read as the whole sale being
@@ -403,12 +405,21 @@ function renderAudit(data) {
   // An add-on ticket (only a delivery charge, added to an earlier sale) is
   // likewise checked on a few things, not line for line.
   const addOn = json.addOn || null;
+  // An add-on of goods (a line left off the sale's own ticket) is checked on
+  // those lines as well, so they stay on the cards — RV's side cut down to
+  // the same items, since the rest of the sale is not this ticket's.
+  const goodsAddOn = addOn && addOn.goods ? addOn : null;
+  const addedIds = new Set(((goodsAddOn && goodsAddOn.lines) || []).map((l) => itemKeyFor({ itemId: l.itemId }).split('|')[0]));
   const narrow = ret || addOn;
-  const cardJson = narrow ? { ...json, items: [], packages: [] } : json;
-  const cardRv   = narrow ? { ...mssql, items: [], packages: [] } : mssql;
+  const cardJson = goodsAddOn ? { ...json, packages: [] }
+    : narrow ? { ...json, items: [], packages: [] } : json;
+  const cardRv   = goodsAddOn
+    ? { ...mssql, packages: [], items: (mssql.items || []).filter((it) => addedIds.has(itemKeyFor({ itemId: it.itemId }))) }
+    : narrow ? { ...mssql, items: [], packages: [] } : mssql;
   const cardView = ret ? { hideItems: true, onlyKeys: returnRowKeys(ret.mode) }
-    : addOn ? { hideItems: true, onlyKeys: new Set([...returnRowKeys(''), 'dates/delivery', 'totals/fees.deliveryCharge']) }
-      : {};
+    : goodsAddOn ? { onlyKeys: new Set([...returnRowKeys(''), 'dates/delivery']) }
+      : addOn ? { hideItems: true, onlyKeys: new Set([...returnRowKeys(''), 'dates/delivery', 'totals/fees.deliveryCharge']) }
+        : {};
 
   // Compute a stable item ordering: JSON's items first (in order), then any
   // RV-only items at the end. Both side cards render this same sequence.
@@ -509,7 +520,9 @@ function renderAudit(data) {
     }
   }
 
-  const addOnBanner = addOn
+  const addOnBanner = goodsAddOn
+    ? `<div class="banner" style="margin-bottom:14px;background:var(--surface);border-color:var(--border-soft);"><b>Add-on ticket.</b> This ticket adds ${goodsAddOn.lines.length === 1 ? 'a line' : `${goodsAddOn.lines.length} lines`} to sale <code>#${esc(mssql.salesNo || '—')}</code>, which was made earlier, at a placeholder price: ${goodsAddOn.lines.map((l) => `<code>${esc(l.qty)} × ${esc(l.label || l.itemId)}</code> (RV now has ${esc(l.rvQty)})`).join(', ')}. So only the customer, the delivery details and ${goodsAddOn.lines.length === 1 ? 'that line' : 'those lines'} are checked. The sale's own totals and other items are not compared.</div>`
+    : addOn
     ? `<div class="banner" style="margin-bottom:14px;background:var(--surface);border-color:var(--border-soft);"><b>Add-on ticket.</b> This ticket sells no goods — it only adds a charge of <code>$${num(addOn.charge)}</code> to sale <code>#${esc(mssql.salesNo || '—')}</code>, which was made earlier. So only the customer, the delivery details and the charge are checked${addOn.rvCharge + 0.005 < addOn.charge ? `; RV shows <code>$${num(addOn.rvCharge)}</code> for delivery, so the charge has not been added there yet` : ''}. The sale's own items and totals are not compared.</div>`
     : '';
 
@@ -1520,14 +1533,20 @@ function itemLocation(it) {
 function renderItemBlock(it, key, diffSet) {
   const prefix = `items/${itemDiffLabels.get(key) || key}`;
   const skuCoverDiff = diffSet.has(`${prefix}/sku+cover`);
+  // The mismatch can name the one box that is off (only the cover, say), and
+  // then only that box is marked. A side that leaves a named box empty — RV
+  // writes the grade inside the cover — has all three marked as before.
+  const named = ['sku', 'grade', 'cover'].filter((p) => diffSet.has(`${prefix}/sku+cover:${p}`));
+  const usable = named.length > 0 && named.every((p) => it[p]);
+  const partDiff = (p) => skuCoverDiff && (!usable || named.includes(p));
 
   const rows = [
     ['itemId',        'Item ID',     it.itemId,                             false],
     ['qty',           'Qty',         it.qty,                                diffSet.has(`${prefix}/qty`)],
     ['ven',           'Vendor',      it.ven,                                diffSet.has(`${prefix}/ven`)],
-    ['sku',           'SKU',         it.sku,                                skuCoverDiff],
-    ['grade',         'Grade',       it.grade,                              skuCoverDiff],
-    ['cover',         'Cover',       it.cover,                              skuCoverDiff],
+    ['sku',           'SKU',         it.sku,                                partDiff('sku')],
+    ['grade',         'Grade',       it.grade,                              partDiff('grade')],
+    ['cover',         'Cover',       it.cover,                              partDiff('cover')],
     ['description',   'Description', it.description,                        diffSet.has(`${prefix}/description`)],
     ['salePrice',     'Sale Price',  it.salePrice == null ? '' : '$' + num(it.salePrice), diffSet.has(`${prefix}/salePrice`)],
     ['extendedPrice', 'Ext. Price',  it.extendedPrice == null ? '' : '$' + num(it.extendedPrice), diffSet.has(`${prefix}/extPrice`)],

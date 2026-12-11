@@ -690,7 +690,9 @@ app.get('/api/audit', async (req, res) => {
     }
     const expectedVia = expectedDeliveryVia({
       state: (jsonNorm.customer.delivery && jsonNorm.customer.delivery.state) || jsonNorm.customer.state,
-      orderDate: jsonNorm.dates.order,
+      // Goods added to an earlier sale ride on that sale's route, which was
+      // set from the day the sale was made.
+      orderDate: (jsonNorm.addOn && jsonNorm.addOn.saleOrderDate) || jsonNorm.dates.order,
       deliveryDate: jsonNorm.dates.delivery || jsonNorm.dates.pickup,
       isPickup: jsonNorm.dates.isPickup,
     });

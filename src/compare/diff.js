@@ -410,12 +410,22 @@ function diffItems(jsonItems, mssqlItems, out, link = null) {
       // "404501 ARLO 1703 58/2651 58".
       const skuRun = String(j.sku || '').toLowerCase().replace(/[^a-z0-9]/g, '');
       const skuOnRv = skuRun.length >= 4 && rvRun.includes(skuRun);
-      const said = (skuOnRv ? [] : productBag(j.sku)).concat(coverOnRv ? [] : productBag(j.cover));
-      const missing = (textOnRv ? [] : said.filter((w) => !onRv(w)))
-        .concat(productBag(j.grade).filter((g) => !gradeOnRv(g)));
-      if (missing.length) {
-        pushDiff(out, 'items', `${label}/sku+cover`,
-          [j.sku, j.cover, j.grade].filter(Boolean).join(' '), [m.sku, m.cover, m.grade].filter(Boolean).join(' '));
+      // What is missing is kept apart by where the Ticket wrote it, so the
+      // mismatch can name the one box that is off — the cover "ANQUIALLA"
+      // against RV's "ANQUILLA" — and leave a matching SKU and grade alone.
+      const notOnRv = {
+        sku:   (textOnRv || skuOnRv)   ? [] : productBag(j.sku).filter((w) => !onRv(w)),
+        cover: (textOnRv || coverOnRv) ? [] : productBag(j.cover).filter((w) => !onRv(w)),
+        grade: productBag(j.grade).filter((g) => !gradeOnRv(g)),
+      };
+      const only = ['sku', 'cover', 'grade'].filter((part) => notOnRv[part].length);
+      if (only.length) {
+        const rvWhole = [m.sku, m.cover, m.grade].filter(Boolean).join(' ');
+        // RV splits its line into boxes its own way, so its side shows the
+        // same boxes only when they are filled in, and the whole text if not.
+        const rvSame = only.every((part) => m[part]) ? only.map((part) => m[part]).join(' ') : rvWhole;
+        pushDiff(out, 'items', `${label}/sku+cover`, only.map((part) => j[part]).join(' '), rvSame);
+        out[out.length - 1].only = only;
       }
       // Both descriptions are typed by hand, each in its own shorthand ("LAF
       // PWR RECLINER P3" / "LAF PWR REC W/PWR HDRST & LUMB"), so they are
@@ -1047,6 +1057,68 @@ function compareAddOn(jsonInvoice, mssqlRecord) {
   };
 }
 
+// The other kind of add-on puts goods on an earlier sale: a line that was
+// left off the original ticket is written up afterwards — "PLEASE ADD ON TO
+// SALE #1317180 AS IT WAS LEFT OFF" — at a cent, because it was already paid
+// for as part of that sale. The ticket's money is all placeholders (0.01 a
+// line, 0.02 in total), so against the whole RV sale every figure and every
+// other line would differ.
+//
+// Recognised by all three together: the lines and total are cents, there is
+// no package, and the note says to add to the very sale that was found.
+function isGoodsAddOn(jsonInvoice, mssqlRecord, goods) {
+  const saleNo = String(mssqlRecord.salesNo || '').replace(/\D/g, '');
+  if (!goods.length || !saleNo || (jsonInvoice.packages || []).length) return false;
+  const lines = jsonInvoice.items || [];
+  if (!lines.every((it) => (Number(it.extendedPrice) || 0) <= 0.01)) return false;
+  if ((Number((jsonInvoice.totals || {}).total) || 0) > 0.01 * (lines.length + 2) + 0.001) return false;
+  return new RegExp(`\\badd(?:ed|ing|s)?\\b[^.]*\\b${saleNo}\\b`, 'i').test(String(jsonInvoice.notes || ''));
+}
+
+// What such a ticket asks of RV: each line it lists is on the sale, in at
+// least that quantity, as the same product; and the customer and delivery
+// details are the sale's.
+function compareGoodsAddOn(jsonInvoice, mssqlRecord, goods) {
+  const out = [];
+  // The route was set when the sale was made, so the rule is worked from the
+  // sale's date, not from the day the line was added.
+  const saleOrderDate = (mssqlRecord.dates && mssqlRecord.dates.order) || jsonInvoice.dates.order;
+  diffDeliveryVia({ ...jsonInvoice, dates: { ...jsonInvoice.dates, order: saleOrderDate } }, mssqlRecord, out);
+  diffCustomer(jsonInvoice.customer, mssqlRecord.customer, out);
+  if (!deliveryDatesAgree(jsonInvoice.dates, mssqlRecord.dates)) {
+    pushDiff(out, 'dates', 'delivery', jsonInvoice.dates.effective, mssqlRecord.dates.effective);
+  }
+
+  const rvItems = mssqlRecord.items || [];
+  const link = { jsonConsumed: new Set(), mssqlConsumed: new Set() };
+  const added = [];
+  for (const line of goods) {
+    const sameId = rvItems.filter((m) => normalizeItemId(m.itemId) === normalizeItemId(line.itemId));
+    const match = sameId.find((m) => itemKey(m) === itemKey(line)) || (sameId.length === 1 ? sameId[0] : null);
+    const want = Number(line.qty) || 0;
+    const have = match ? (Number(match.qty) || 0) : 0;
+    added.push({ itemId: String(line.itemId), label: [line.ven, line.sku].filter(Boolean).join(' '), qty: want, rvQty: have });
+    if (!match) { pushDiff(out, 'items', `missing-in-mssql:${itemLabel(line)}`, line, null); continue; }
+    // RV's quantity is the sale's own plus what was added, so it may be more
+    // than the ticket's but not less.
+    diffItems([{ ...line, qty: have >= want ? have : want }], [match], out, link);
+  }
+  jsonInvoice.items = goods;
+  jsonInvoice.addOn = { goods: true, lines: added, saleOrderDate };
+
+  const transfer = diffTransfers(jsonInvoice, mssqlRecord, out);
+  return {
+    matched: true,
+    diffs: out,
+    json: jsonInvoice,
+    mssql: mssqlRecord,
+    transferChecked: transfer.checked,
+    transfer,
+    packageReconciled: { jsonIds: [], mssqlIds: [] },
+    itemPairs: link.itemPairs || [],
+  };
+}
+
 function compare(jsonInvoice, mssqlRecord) {
   const out = [];
   if (!mssqlRecord) {
@@ -1062,6 +1134,9 @@ function compare(jsonInvoice, mssqlRecord) {
   const billsACharge = lines.some(isChargeLine) || (Number((jsonInvoice.fees || {}).deliveryCharge) || 0) > 0.01;
   if (lines.length && !goods.length && billsACharge && !(jsonInvoice.packages || []).length) {
     return compareAddOn(jsonInvoice, mssqlRecord);
+  }
+  if (isGoodsAddOn(jsonInvoice, mssqlRecord, goods)) {
+    return compareGoodsAddOn(jsonInvoice, mssqlRecord, goods);
   }
   // On a sale of goods, delivery can be billed in two places at once: the
   // fee box (499.00) and a line added for the extra ("CFC DELIVERY FEE",

@@ -136,7 +136,9 @@ function summarise(data) {
   // An add-on ticket (a delivery charge added to an earlier sale) is checked
   // on the customer, the delivery details and the charge only.
   const isAddOn = Boolean(data.json && data.json.addOn);
-  if (isAddOn) for (const id of ['order', 'subtotal', 'tax', 'total', 'paid', 'balance', 'terms', 'packages', 'items']) skip.add(id);
+  // (An add-on of goods is checked on the lines it adds as well.)
+  const addsGoods = isAddOn && Boolean(data.json.addOn.goods);
+  if (isAddOn) for (const id of ['order', 'subtotal', 'tax', 'total', 'paid', 'balance', 'terms', 'packages', 'items']) if (!(addsGoods && id === 'items')) skip.add(id);
   if (!isReturn) {
     const via = String((data.mssql && data.mssql.deliveryVia) || '').toUpperCase();
     if (data.expectedDeliveryVia === null || data.expectedDeliveryVia === undefined || /SEE DETAIL ITEMS/.test(via)) skip.add('route');

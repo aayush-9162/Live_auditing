@@ -38,6 +38,20 @@ function blankIfNone(s) {
   return /^(n\/?a|none|-+)$/i.test(String(s || '').trim()) ? '' : s;
 }
 
+// A line's description as written on the Ticket. The override box of a
+// generic "*" line can open holding the catalogue's own text for that id,
+// padded out to the column width ("CNTR HT SWIVEL STOOL **AS IS**" and 362
+// spaces), and what is typed then lands after the padding ("…RECLINER").
+// The typed part is the description; the text in front is only what the
+// generic id happens to be called.
+function typedDescription(it) {
+  const typed = String(it.descriptionOverride || '');
+  const stock = toStr(it.description);
+  const parts = typed.split(/\s{10,}/).map((s) => s.trim()).filter(Boolean);
+  if (parts.length > 1 && stock && parts[0].toLowerCase() === stock.toLowerCase()) return parts.slice(1).join(' ');
+  return typed.trim() || it.description;
+}
+
 function normalizeInvoice(rec) {
   const fj = rec.form_json || {};
   const bill = fj.billTo || {};
@@ -260,7 +274,7 @@ function normalizeInvoice(rec) {
         // "NA" / "N/A" typed into a required box means there is none.
         grade: blankIfNone(toStr(it.gradeOverride || it.grade)),
         cover: blankIfNone(toStr(it.coverOverride || it.cover)),
-        description: toStr(it.descriptionOverride || it.description),
+        description: toStr(typedDescription(it)),
         salePrice: toNumber(it.salePrice),
         extendedPrice: toNumber(it.extendedPrice),
         // Members of a package carry its key. Their extendedPrice is 0 —
