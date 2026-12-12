@@ -102,7 +102,10 @@ function canonicalTokens(input, { directionals = true } = {}) {
     return tok;
   // "Apt #5" -> "# 5", "Suite#102" -> "ste 102": the "#" adds nothing after a
   // word that already says it is a unit.
-  }).filter((tok, i, all) => !(tok === '#' && ['#', 'ste', 'bldg', 'fl', 'rm'].includes(all[i - 1])));
+  }).filter((tok, i, all) => !(tok === '#' && ['#', 'ste', 'bldg', 'fl', 'rm'].includes(all[i - 1])))
+    // Nor after the unit has been named once already: "Unit B #28" is the
+    // same door as "Unit B 28".
+    .filter((tok, i, all) => !(tok === '#' && all.indexOf('#') < i));
 }
 
 function canonicalAddress(input) {

@@ -528,6 +528,53 @@ async function findSaleFolderWithoutEdit(customerName, { store = '', date = '' }
   return null;
 }
 
+// The last resort, when no name on file comes near the Ticket's: the sale was
+// keyed under somebody else altogether (a ticket written for George Eugene
+// Burgess, the RV sale and its folder under "2330560 TRACY PHILLIPS", same
+// address, same phone, same goods). Read the sales made that day and let the
+// caller say which one is the Ticket's — it knows the address, the phones and
+// the total; nothing here goes by name.
+//
+// Only that one day's sales are read: the day folder at each store and, once
+// the day has been closed out, the folders made that day among the moved ones.
+async function findSaleByDetails({ store = '', date = '' } = {}, isThisSale) {
+  if (!date) return null;
+  const stores = STORE_ROOTS[store]
+    ? [store, ...Object.keys(STORE_ROOTS).filter((st) => st !== store)]
+    : Object.keys(STORE_ROOTS);
+  const seen = new Set();
+  const tryFolders = async (folders, tag) => {
+    for (const sub of folders) {
+      if (seen.has(sub.id)) continue;
+      seen.add(sub.id);
+      const pdf = salesEditPdfs(await listChildren(sub.id), String(sub.name).replace(/^\d+\s+/, ''))[0];
+      if (!pdf) continue;
+      const file = { ...pdf, folderId: sub.id, folderName: sub.name, ...tag, weakMatch: true, foundByDetails: true };
+      let sale;
+      try { sale = await loadSalesEdit(file); } catch (e) { continue; }
+      if (isThisSale(sale)) return file;
+    }
+    return null;
+  };
+
+  for (const st of stores) {
+    const day = await findDayFolder(st, date).catch(() => null);
+    if (!day) continue;
+    const hit = await tryFolders((await listChildren(day.id)).filter(isDir), { dayFolder: day.name });
+    if (hit) return hit;
+  }
+
+  const from = Date.parse(`${date}T04:00:00Z`);                  // midnight, US Eastern
+  const moved = [];
+  for (const root of salesRoots()) {
+    try { moved.push(...(await listChildren(root)).filter(isDir)); } catch (e) { /* skip an unreachable root */ }
+  }
+  return tryFolders(moved.filter((f) => {
+    const made = Date.parse(f.createdTime || '');
+    return made >= from && made < from + 26 * 3600 * 1000;
+  }), {});
+}
+
 // A sale that is not ready to close — waiting on an e-signature, a driver's
 // licence, an approval — is parked in the store's "Issues" folder ("Audit
 // Arden / Arden Issues / 1315490 JULIO LOPEZ - HOLD FOR DL") instead of
@@ -858,6 +905,7 @@ module.exports = {
   findReceiptPdf,
   describeSaleFolder,
   findSaleFolderWithoutEdit,
+  findSaleByDetails,
   printNumber,
   salesEditPdfs,
   loadReceiptFor,

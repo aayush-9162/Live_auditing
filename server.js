@@ -5,7 +5,7 @@ const express = require('express');
 const { fetchInvoicesByDate } = require('./src/sources/invoices');
 const { findCustomerPdf, streamPdf } = require('./src/sources/drive');
 const {
-  findSalesEditPdf, loadSalesEdit, loadReceiptFor, describeSaleFolder, findSaleFolderWithoutEdit,
+  findSalesEditPdf, loadSalesEdit, loadReceiptFor, describeSaleFolder, findSaleFolderWithoutEdit, findSaleByDetails,
   saveSessionUpload, removeSessionUpload,
 } = require('./src/sources/salesEdit');
 const { extractLines } = require('./src/parse/pdfLayout');
@@ -483,10 +483,22 @@ app.get('/api/audit', async (req, res) => {
         json: jsonNorm,
       });
     }
+    // Say so when the sale's folder is there and only the RV paperwork is
+    // missing from it — that is a different job for whoever reads this.
+    const waiting = file ? null
+      : await findSaleFolderWithoutEdit(lookupName, { store: storeOf(rec), date }).catch(() => null);
+    // No name on file comes near. The sale may still be there under another
+    // name entirely, so look through that day's sales for the one with this
+    // ticket's total and its address or a phone number. (Not for a return,
+    // whose sale is from another day and whose total is not the sale's.)
+    if (!file && !waiting && !jsonNorm.isReturn) {
+      file = await findSaleByDetails({ store: storeOf(rec), date }, (candidate) => {
+        const fit = scoreSaleMatch(candidate.header, jsonNorm);
+        return (fit.addressOk || fit.phoneOk) && saleFitsTicket(candidate, jsonNorm);
+      }).catch(() => null);
+      if (file) console.log(`sales-edit: "${lookupName}" matched "${String(file.folderName).trim()}" on address/phone and total, not on name`);
+    }
     if (!file) {
-      // Say so when the sale's folder is there and only the RV paperwork is
-      // missing from it — that is a different job for whoever reads this.
-      const waiting = await findSaleFolderWithoutEdit(lookupName, { store: storeOf(rec), date }).catch(() => null);
       return res.json({
         ok: false,
         date,
@@ -537,6 +549,47 @@ app.get('/api/audit', async (req, res) => {
       const better = others.find((o) => saleFitsTicket(o.sale, jsonNorm, originalRec))
         || (!sameDay(sale) ? others.find((o) => sameDay(o.sale)) : null);
       if (better) { file = better.file; sale = better.sale; }
+    }
+
+    // Two tickets written the same day for one customer and the same amount
+    // (a chair taken home, and the same chair again ordered by phone) are two
+    // RV sales, and each sale fits either ticket. They are told apart by what
+    // sets the tickets apart — one was taken with, RV remarks say so — and,
+    // failing that, by order: the earlier ticket is the lower sale number.
+    if ((file.alternates || []).length && !jsonNorm.isReturn && saleFitsTicket(sale, jsonNorm)) {
+      const twins = (archive.data || [])
+        .filter((r) => !SKIP_INVOICE_TYPES.has(String(r.invoice_type || '').toUpperCase())
+          && String(r.transaction_mode || '').toUpperCase() !== 'RETURN')
+        .map((r) => ({ id: r.id, norm: r.id === rec.id ? jsonNorm : normalizeInvoice(r) }))
+        .filter((t) => namesLooseMatch(t.norm.customer.name, jsonNorm.customer.name)
+          && Math.abs((Number(t.norm.totals.total) || 0) - (Number(jsonNorm.totals.total) || 0)) < 0.01)
+        .sort((a, b) => a.id - b.id);
+      if (twins.length > 1) {
+        const fits = [{ file, sale }];
+        for (const alt of file.alternates) {
+          try {
+            const altSale = await loadSalesEdit(alt);
+            if (saleFitsTicket(altSale, jsonNorm)) fits.push({ file: alt, sale: altSale });
+          } catch (e) { /* unreadable — skip */ }
+        }
+        if (fits.length > 1) {
+          const tookWith = (n) => /took/i.test(String(n.dates.deliveryOption || ''));
+          const saleTookWith = (s) => /\btook\b[^.]*\bwith\b/i.test(String(s.header.SaleRemarks || ''));
+          const mine = fits.filter((f) => saleTookWith(f.sale) === tookWith(jsonNorm));
+          const othersDiffer = twins.some((t) => t.id !== rec.id && tookWith(t.norm) !== tookWith(jsonNorm));
+          let pick = null;
+          if (othersDiffer && mine.length === 1) pick = mine[0];
+          else {
+            const bySaleNo = fits.slice().sort((a, b) => Number(a.sale.header.SalesNo) - Number(b.sale.header.SalesNo));
+            pick = bySaleNo[twins.findIndex((t) => t.id === rec.id)] || null;
+          }
+          if (pick && pick.file !== file) {
+            // The alternates ride on the first hit; keep them with the choice.
+            file = { ...pick.file, alternates: fits.filter((f) => f !== pick).map((f) => { const { alternates, ...bare } = f.file; return bare; }) };
+            sale = pick.sale;
+          }
+        }
+      }
     }
 
     // A sale found only on a weak name match (a shared surname, one letter

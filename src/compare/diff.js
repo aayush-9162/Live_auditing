@@ -133,7 +133,11 @@ function diffTotals(a, b, out, opts = {}) {
   }
   const paidInFullByFinance = financedAsPaid && !cashOnly
     && String(a.terms || '').toUpperCase() === 'FIN' && String(b.terms || '').toUpperCase() === 'PIF';
-  if (!termsEqual(a.terms, b.terms) && !paidInFullByFinance) pushDiff(out, 'totals', 'terms', a.terms, b.terms);
+  // A Ticket with no terms chosen (nothing has been paid yet, so no payment
+  // box is filled in) states none for RV to be held to; what was paid and
+  // what is owed are compared above either way.
+  const noTermsOnTicket = !String(a.terms || '').trim();
+  if (!noTermsOnTicket && !termsEqual(a.terms, b.terms) && !paidInFullByFinance) pushDiff(out, 'totals', 'terms', a.terms, b.terms);
 }
 
 // Terms codes that mean the same thing across systems. Add pairs here as
