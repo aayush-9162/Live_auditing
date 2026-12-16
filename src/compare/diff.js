@@ -66,7 +66,13 @@ function diffAddressBlock(a, b, group, out) {
   // Road, Apt 127") where the other uses the second line for it. The address
   // is the same, so compare the two lines as one before judging them apart.
   const whole = (x) => [x.address, x.address2].filter(Boolean).join(' ');
-  if (!eqAddr(whole(a), whole(b))) {
+  // A Ticket street line of exactly 25 characters that is the start of RV's,
+  // letter for letter, was cut off at 25 when the customer was brought in:
+  // "1420 Old Hendersonville H" for "1420 Old Hendersonville Highway H".
+  const flat = (s) => String(s || '').replace(/\s+/g, ' ').trim().toLowerCase();
+  const cutOff = flat(a.address).length === 25 && flat(b.address).length > 25
+    && flat(b.address).startsWith(flat(a.address)) && eqAddr(a.address2, b.address2);
+  if (!cutOff && !eqAddr(whole(a), whole(b))) {
     if (!eqAddr(a.address, b.address))   pushDiff(out, 'customer', `${group}.address`,  a.address,  b.address);
     if (!eqAddr(a.address2, b.address2)) pushDiff(out, 'customer', `${group}.address2`, a.address2, b.address2);
   }
@@ -79,25 +85,44 @@ function diffAddressBlock(a, b, group, out) {
   if (!eqStr(a.zip, b.zip))            pushDiff(out, 'customer', `${group}.zip`,      a.zip,      b.zip);
 }
 
-function diffDates(a, b, out) {
+function diffDates(a, b, out, notes = {}) {
   if (!eqStr(a.order, b.order)) pushDiff(out, 'dates', 'order', a.order, b.order);
   // Single delivery comparison. Both sides have already collapsed pickup_asap
   // into the literal "ASAP" marker, so pickup-orders match without special
   // casing here.
-  if (!deliveryDatesAgree(a, b)) pushDiff(out, 'dates', 'delivery', a.effective, b.effective);
+  if (!deliveryDatesAgree(a, b, notes)) pushDiff(out, 'dates', 'delivery', a.effective, b.effective);
 }
 
 // "ASAP" and "today" are the same promise. A customer who collects on the day
 // of the sale is written up either way — the Ticket may say pickup on
 // 11/25 where RV says ASAP, or the Ticket says ASAP where RV's ASAP carries a
 // "Pickup Date - 11/25" remark — so neither is a mismatch.
-function deliveryDatesAgree(a, b) {
+function deliveryDatesAgree(a, b, notes = {}) {
   if (eqStr(a.effective, b.effective)) return true;
   const asap = (d) => String(d.effective || '').toUpperCase() === 'ASAP';
   const sameDay = (d) => Boolean(d.effective) && eqStr(d.effective, d.order);
   if (asap(a) && (b.wasAsap || sameDay(b))) return true;
   if (asap(b) && sameDay(a)) return true;
+  if (asap(a) && noteGivesDelivery(notes.ticket, notes.rv, b.effective)) return true;
   return false;
+}
+
+// A Ticket left on "ASAP" can still say when the goods go out, in its note:
+//  - the date itself — "Delivery has been scheduled for 12/17/2026" — which
+//    is then the date RV has to carry;
+//  - or that they ride along with another sale — "deliver with sale 1317350"
+//    — where RV says the same of the same sale and carries that sale's date.
+function noteGivesDelivery(ticketNote, rvNote, rvDate) {
+  const iso = String(rvDate || '').match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  if (!iso) return false;
+  const text = String(ticketNote || '');
+  for (const m of text.matchAll(/\b(\d{1,2})[/-](\d{1,2})(?:[/-](\d{2}|\d{4}))?\b/g)) {
+    const year = m[3] ? (m[3].length === 2 ? `20${m[3]}` : m[3]) : iso[1];
+    if (year === iso[1] && Number(m[1]) === Number(iso[2]) && Number(m[2]) === Number(iso[3])) return true;
+  }
+  const withSale = (s) => [...String(s || '').matchAll(/\bdeliver\w*\s+with\s+(?:sale\s*)?#?\s*(\d{6,8})\b/gi)].map((m) => m[1]);
+  const rvSales = withSale(rvNote);
+  return withSale(text).some((n) => rvSales.includes(n));
 }
 
 function diffTotals(a, b, out, opts = {}) {
@@ -283,6 +308,11 @@ function diffItems(jsonItems, mssqlItems, out, link = null) {
   for (const it of mssqlItems || []) {
     const k = itemKey(it);
     if (!skipMssql.has(k)) put(mMap, k, it);
+  }
+  // Units of a line that the Ticket sells inside a set as well (linkSetLines).
+  for (const [k, n] of (link && link.setQty) || []) {
+    const j = jMap.get(k);
+    if (j) jMap.set(k, { ...j, qty: (Number(j.qty) || 0) + n });
   }
 
   // A generic "*" item id is shared by many products, so those lines are keyed
@@ -824,6 +854,28 @@ function linkSetLines(jsonInvoice, mssqlRecord, link) {
       link.mssqlIds.push(String(m.itemId));
     }
     link.setPieces.set(id, pieces.map((m) => normalizeItemId(m.itemId)));
+
+    // A piece of the set the Ticket also sells on a line of its own: a table
+    // with six chairs, "PCD581 26B/26T/01(6)", and two more chairs "PCD581
+    // 01". RV has the one chair item for all eight, so the set's six are
+    // counted in with the Ticket's own two. Only where RV has more than the
+    // Ticket's own line — otherwise the line is compared as it stands.
+    link.setQty = link.setQty || new Map();
+    const names = (it, part) => {
+      const bag = productBag(it.sku, it.cover, it.grade);
+      return bag.includes(model) && part.words.some((w) => bag.includes(w));
+    };
+    const qtyOf = (items, k) => items.filter((it) => itemKey(it) === k)
+      .reduce((n, it) => n + (Number(it.qty) || 0), 0);
+    for (const part of parts) {
+      if (pieces.some((m) => names(m, part))) continue;
+      const own = jsonItems.find((j) => j !== line && eqStr(j.ven, line.ven)
+        && rvIds.has(normalizeItemId(j.itemId)) && names(j, part));
+      if (!own) continue;
+      const k = itemKey(own);
+      if (qtyOf(mssqlItems, k) <= qtyOf(jsonItems, k)) continue;
+      link.setQty.set(k, (link.setQty.get(k) || 0) + (part.count || 1) * (Number(line.qty) || 1));
+    }
   }
 }
 
@@ -1033,7 +1085,7 @@ function compareAddOn(jsonInvoice, mssqlRecord) {
   const out = [];
   diffDeliveryVia(jsonInvoice, mssqlRecord, out);
   diffCustomer(jsonInvoice.customer, mssqlRecord.customer, out);
-  if (!deliveryDatesAgree(jsonInvoice.dates, mssqlRecord.dates)) {
+  if (!deliveryDatesAgree(jsonInvoice.dates, mssqlRecord.dates, { ticket: jsonInvoice.notes, rv: mssqlRecord.notes })) {
     pushDiff(out, 'dates', 'delivery', jsonInvoice.dates.effective, mssqlRecord.dates.effective);
   }
   // The charge is everything the ticket bills: its lines plus the fee box
@@ -1089,7 +1141,7 @@ function compareGoodsAddOn(jsonInvoice, mssqlRecord, goods) {
   const saleOrderDate = (mssqlRecord.dates && mssqlRecord.dates.order) || jsonInvoice.dates.order;
   diffDeliveryVia({ ...jsonInvoice, dates: { ...jsonInvoice.dates, order: saleOrderDate } }, mssqlRecord, out);
   diffCustomer(jsonInvoice.customer, mssqlRecord.customer, out);
-  if (!deliveryDatesAgree(jsonInvoice.dates, mssqlRecord.dates)) {
+  if (!deliveryDatesAgree(jsonInvoice.dates, mssqlRecord.dates, { ticket: jsonInvoice.notes, rv: mssqlRecord.notes })) {
     pushDiff(out, 'dates', 'delivery', jsonInvoice.dates.effective, mssqlRecord.dates.effective);
   }
 
@@ -1163,7 +1215,7 @@ function compare(jsonInvoice, mssqlRecord) {
   diffFees(jsonInvoice, mssqlRecord, out);
   diffCustomer(jsonInvoice.customer, mssqlRecord.customer, out);
   // pass noTaxSale flag into diffTotals so tax+total checks can be skipped
-  diffDates(jsonInvoice.dates, mssqlRecord.dates, out);
+  diffDates(jsonInvoice.dates, mssqlRecord.dates, out, { ticket: jsonInvoice.notes, rv: mssqlRecord.notes });
   diffTotals(jsonInvoice.totals, mssqlRecord.totals, out, { noTaxSale: jsonInvoice.noTaxSale });
   const pkgLink = linkTicketPackageLines(jsonInvoice, mssqlRecord, out);
   linkSetLines(jsonInvoice, mssqlRecord, pkgLink);

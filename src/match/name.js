@@ -37,7 +37,9 @@ function canonical(name) {
   const v = clean(name);
   if (!v) return '';
   const split = v.includes(',') ? splitLastFirst(v) : splitFirstLast(v);
-  return `${split.first} ${split.last}`.toLowerCase().replace(/\s+/g, ' ').trim();
+  // A double-barrelled name is written with or without its hyphen:
+  // "Lawson-Lanahan" is "Lawson Lanahan".
+  return `${split.first} ${split.last}`.toLowerCase().replace(/-/g, ' ').replace(/\s+/g, ' ').trim();
 }
 
 // A ticket written for a couple — "Patrick And Patricia Donovan", "Rob &
