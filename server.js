@@ -546,8 +546,19 @@ app.get('/api/audit', async (req, res) => {
       // The one with the ticket's total; failing that, the one RV dated the
       // same day as the ticket (unless the first already is).
       const sameDay = (s) => normalizeDate(s.header.SaleDate) === jsonNorm.dates.order;
-      const better = others.find((o) => saleFitsTicket(o.sale, jsonNorm, originalRec))
+      let better = others.find((o) => saleFitsTicket(o.sale, jsonNorm, originalRec))
         || (!sameDay(sale) ? others.find((o) => sameDay(o.sale)) : null);
+      // None has the ticket's total (a ticket written with tax for a sale RV
+      // has without it, say). Then the ticket's sale is the one selling its
+      // lines: of the customer's sales, the one sharing the most item ids.
+      if (!better && !jsonNorm.isReturn) {
+        const bare = (id) => (String(id || '').trim().split(/\s+/)[0] || '').replace(/^0+(?=\d)/, '').toLowerCase();
+        const wanted = new Set((jsonNorm.items || []).map((it) => bare(it.itemId)).filter((id) => id && !id.startsWith('*')));
+        const shared = (s) => new Set((s.items || []).map((row) => bare(row.sale_item)).filter((id) => wanted.has(id))).size;
+        const mine = shared(sale);
+        const best = others.map((o) => ({ o, n: shared(o.sale) })).sort((a, b) => b.n - a.n)[0];
+        if (best && best.n > mine && best.n >= wanted.size / 2) better = best.o;
+      }
       if (better) { file = better.file; sale = better.sale; }
     }
 
@@ -616,6 +627,7 @@ app.get('/api/audit', async (req, res) => {
     // together they should. When this ticket's total isn't the sale's but it
     // and the customer's other tickets of the day add up to it, audit them
     // as one.
+    let saleOfOtherTicket = null;
     if (!jsonNorm.isReturn && !saleFitsTicket(sale, jsonNorm)) {
       const rvTotal = Number(sale.header.SaleTotalAmt) || 0;
       const siblings = (archive.data || [])
@@ -631,6 +643,14 @@ app.get('/api/audit', async (req, res) => {
         ? siblings
         : (siblings.map((s) => [s]).find(addsUp) || null);
       if (group) jsonNorm = combineTickets(jsonNorm, group);
+      // Not combined either. If another of the customer's tickets that day
+      // has exactly the sale's total, the sale is that ticket's: this one was
+      // most likely written again (with the tax taken off, say) and the
+      // second writing is what went into RV. Say so beside the mismatches.
+      else {
+        const owner = siblings.find((n) => Math.abs((Number(n.totals.total) || 0) - rvTotal) < 0.01);
+        if (owner) saleOfOtherTicket = { id: owner.id, total: owner.totals.total, ownTotal: jsonNorm.totals.total };
+      }
     }
 
     const header = sale.header;
@@ -810,6 +830,8 @@ app.get('/api/audit', async (req, res) => {
       returnForms: jsonNorm.isReturn ? [] : ((folder && folder.returnForms) || []),
       // True when the SALES EDIT had no email and the receipt's was compared.
       emailFromReceipt: Boolean(header.__email_from_receipt),
+      // Set when the sale found carries another same-day ticket's total.
+      saleOfOtherTicket,
       // raw RV data for the View-in-RV modal
       rvRaw: {
         header,

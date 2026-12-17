@@ -120,7 +120,9 @@ function noteGivesDelivery(ticketNote, rvNote, rvDate) {
     const year = m[3] ? (m[3].length === 2 ? `20${m[3]}` : m[3]) : iso[1];
     if (year === iso[1] && Number(m[1]) === Number(iso[2]) && Number(m[2]) === Number(iso[3])) return true;
   }
-  const withSale = (s) => [...String(s || '').matchAll(/\bdeliver\w*\s+with\s+(?:sale\s*)?#?\s*(\d{6,8})\b/gi)].map((m) => m[1]);
+  // Written loosely on both sides: "deliver with sale 1317350", "Please
+  // deliver rug with sale #1313780", "deliver with sale no.1313780".
+  const withSale = (s) => [...String(s || '').matchAll(/\bdeliver\w*(?:\s+\w+){0,3}?\s+with\s+(?:sale\s*)?(?:no\.?|number|#)?\s*(\d{6,8})\b/gi)].map((m) => m[1]);
   const rvSales = withSale(rvNote);
   return withSale(text).some((n) => rvSales.includes(n));
 }
@@ -471,8 +473,20 @@ function diffItems(jsonItems, mssqlItems, out, link = null) {
       // line have been said, so only the rest has to agree.
       const sameDesc = (a, b) => softTextEqual(a, b) || sameThingInShorthand(a, b);
       const plain = (text) => String(text || '').toLowerCase().replace(/[^a-z0-9 ]+/g, ' ').split(/\s+/).filter(Boolean);
+      // Some of a description is not about the piece at all. RV adds the
+      // pillow fabrics ("SOFA P1:REMNAT P2:REMNAT"), which the Ticket holds in
+      // boxes of their own; the Ticket spells out the frame kit ("SOFA W/FRAME
+      // KIT") that both sides already have as "FK" in the SKU. Without those
+      // the two say the same thing: "SOFA".
+      const hasFk = rvWords.includes('fk') || productBag(j.sku).includes('fk');
+      const core = (text) => {
+        let s = String(text || '').replace(/\bP\d\s*:\s*\S+/gi, ' ').replace(/\bPILL\w*\s*:.*$/i, ' ');
+        if (hasFk) s = s.replace(/\b(?:w\/\s*|with\s+)?frame\s+kit\b/gi, ' ');
+        return s.replace(/\s+/g, ' ').trim();
+      };
       const descAgrees = () => {
         if (sameDesc(j.description, m.description)) return true;
+        if (core(j.description) && core(m.description) && sameDesc(core(j.description), core(m.description))) return true;
         const onRvLine = new Set(rvWords);
         const onTicketLine = new Set(productBag(j.sku, j.cover, j.grade));
         const jAll = plain(j.description);
@@ -495,11 +509,19 @@ function diffItems(jsonItems, mssqlItems, out, link = null) {
     // the grade into the SKU string (e.g. "9B14 DP 22389 MUSHROOM") while RV
     // breaks it out as a separate column. Compare as multisets so ordering
     // and field-placement differences don't trigger a false mismatch.
-    const jBag = productBag(j.sku, j.cover, j.grade);
-    const mBag = productBag(m.sku, m.cover, m.grade);
+    // The vendor code is sometimes typed again in front of the SKU — vendor
+    // "CBK", SKU "CBK 43158"; vendor "D&WS", SKU "D&WS 109127 7' BLACK" — where
+    // the other side has it once. It is the vendor, already compared above.
+    const skuOf = (it) => {
+      const ven = String(it.ven || '').trim().toLowerCase();
+      const sku = String(it.sku || '').trim();
+      return ven && sku.toLowerCase().startsWith(`${ven} `) ? sku.slice(ven.length).trim() : sku;
+    };
+    const jBag = productBag(skuOf(j), j.cover, j.grade);
+    const mBag = productBag(skuOf(m), m.cover, m.grade);
     // Same text with the spaces in different places ("OT 1021" / "OT1021")
     // is the same product code.
-    const run = (it) => [it.sku, it.cover, it.grade].filter(Boolean).join('').toLowerCase().replace(/[^a-z0-9]/g, '');
+    const run = (it) => [skuOf(it), it.cover, it.grade].filter(Boolean).join('').toLowerCase().replace(/[^a-z0-9]/g, '');
     // The store's own charges ("CFC HAUL AWAY FEE", item 1231044) are one
     // stock line, already matched on its item id. The Ticket's SKU box for it
     // is filled in loosely — the vendor code repeated in front ("CFC HAUL AWAY

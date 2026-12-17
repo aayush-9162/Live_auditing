@@ -60,6 +60,13 @@ function namesMatch(a, b) {
   const cb = canonical(b);
   if (!ca || !cb) return false;
   if (ca === cb) return true;
+  // A middle initial one side gives and the other leaves out: "Audrey D
+  // James" is "Audrey James". Two different initials are still two names.
+  const middle = (c) => c.split(' ').filter((w, i, all) => i > 0 && i < all.length - 1 && w.length === 1);
+  const less = (c) => c.split(' ').filter((w, i, all) => i === 0 || i === all.length - 1 || w.length > 1).join(' ');
+  const ma = middle(ca);
+  const mb = middle(cb);
+  if (less(ca) === less(cb) && (!ma.length || !mb.length || ma.join() === mb.join())) return true;
   // Either person on a joint ticket is a match for the one RV has on file.
   const pa = persons(a);
   const pb = persons(b);
