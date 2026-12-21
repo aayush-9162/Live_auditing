@@ -139,6 +139,8 @@ function normalizeItem(row) {
       loc: toStr(row.sale_loc),
       detail: toStr(row.__loc_detail),
       transfer: !!row.__transfer,
+      // RV printed "NO LOC ASSGN" for the row: set to ship, no place given.
+      noLoc: !!row.__no_loc,
     }],
     // Set on lines that RV allocated out of a package roll-up.
     packageKey:   toStr(row.__package_of),

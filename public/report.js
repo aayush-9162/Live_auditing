@@ -99,7 +99,7 @@ function fieldName(d) {
   if (slash > 0) {
     const what = { qty: 'quantity', ven: 'vendor', 'sku+cover': 'SKU / cover', description: 'description',
       salePrice: 'sale price', price: 'price', items: 'items', sku: 'SKU',
-      transfer: 'transfer mark (T)' }[f.slice(slash + 1)] || f.slice(slash + 1);
+      transfer: 'transfer mark (T)', location: 'no location on RV' }[f.slice(slash + 1)] || f.slice(slash + 1);
     return `${d.group === 'packages' ? 'Package' : 'Item'} ${f.slice(0, slash)} — ${what}`;
   }
   return `${d.group} ${f}`;

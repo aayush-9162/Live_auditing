@@ -357,6 +357,17 @@ function parseItems(lines, from, to, anchors) {
         continue;
       }
 
+      // "NO LOC ASSGN" where the location would be: the line is set to ship
+      // but RV has not been told where it is picked from. It prints a little
+      // in from the margin, so it is not caught as a location row below.
+      if (mainDone && /\bNO\s+LOC\s+ASSGN\b/i.test(textBetween(line, -Infinity, xDesc))) {
+        item.__no_loc = true;
+        item.__loc_detail = 'NO LOC ASSGN';
+        const rest = textBetween(line, xDesc, xDescEnd).replace(/\bMTO:.*$/i, '').trim();
+        if (rest) desc2Parts.push(rest);
+        continue;
+      }
+
       // Location row: "001 R4E00 T   SOFA   MTO:"
       if (first.x <= xLoc + 2 && hasLeftOfDesc(line)) {
         const tokens = textBetween(line, -Infinity, xDesc).split(/\s+/).filter(Boolean);
@@ -523,8 +534,13 @@ function parseSalesEdit(rawPages) {
   // The totals block opens with its own column header ("THIS DELIVERY
   // ORIG-ORDER REMAINING ...") one row above the "N LINE ITEMS" line; items
   // stop there so that header can't be read as a description continuation.
-  const totalsIdx = findIdx((l) => /\bLINE ITEMS\b/i.test(l.text), colTopIdx);
-  const totalsHeadIdx = findIdx((l) => /THIS DELIVERY|ORIG-ORDER/i.test(l.text), colTopIdx);
+  //
+  // Both are matched on the whole shape of the row, not a phrase from it: a
+  // remark typed against an item can use the same words — "THIS DELIVERY LINE
+  // IS FOR SPECIAL ORDER" on the first of two delivery charges — and would
+  // otherwise end the items there, losing every line printed after it.
+  const totalsIdx = findIdx((l) => /\b\d+\s+LINE ITEMS\b/i.test(l.text), colTopIdx);
+  const totalsHeadIdx = findIdx((l) => /ORIG-ORDER/i.test(l.text) && /THIS DELIVERY|REMAINING/i.test(l.text), colTopIdx);
   const ends = [totalsHeadIdx, totalsIdx].filter((i) => i >= 0);
   const itemsEnd = ends.length ? Math.min(...ends) : lines.length;
   const items = parseItems(lines, colTopIdx + 2, itemsEnd, anchors);

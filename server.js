@@ -184,7 +184,9 @@ function scoreSaleMatch(header, jsonNorm) {
   const pdfPhone = String(header.cust_phone_no || header.CustomerPhone || '').trim();
   const pdfPhone2 = String(header.cust_phone_no_2 || '').trim();
 
-  const nameOk = namesLooseMatch(jsonNorm.customer.name, pdfName);
+  // The sale may be under the second person named on the ticket.
+  const nameOk = namesLooseMatch(jsonNorm.customer.name, pdfName)
+    || (Boolean(jsonNorm.customer.name2) && namesLooseMatch(jsonNorm.customer.name2, pdfName));
   const addressOk = addressLooseMatch(jsonNorm.customer.address, pdfAddr);
   const phoneOk =
     phonesMatch(pdfPhone, jsonNorm.customer.cell) ||
@@ -193,6 +195,17 @@ function scoreSaleMatch(header, jsonNorm) {
     phonesMatch(pdfPhone2, jsonNorm.customer.home);
 
   return { nameOk, addressOk, phoneOk, confident: nameOk && (addressOk || phoneOk) };
+}
+
+// The SALES EDIT for a ticket's customer. A ticket can name two people, and
+// RV files the sale under either: when the first name on the ticket finds
+// nothing, or only a near miss (the same surname), the second is tried, and a
+// clean hit on it is the sale.
+async function findSalesEditFor(customer, opts) {
+  const first = await findSalesEditPdf(customer.name, opts);
+  if (!customer.name2 || (first && !first.weakMatch)) return first;
+  const second = await findSalesEditPdf(customer.name2, opts).catch(() => null);
+  return (second && !second.weakMatch) ? second : (first || second);
 }
 
 // Whole-day difference between the ticket date and the date RV recorded, so a
@@ -383,7 +396,7 @@ app.get('/api/invoices', async (req, res) => {
     // Drive lookups run in parallel — a failed one only costs that row its
     // PDF badge, it never fails the list.
     const files = await Promise.all(records.map(({ rec, norm }) =>
-      findSalesEditPdf(norm.customer.name, { store: storeOf(rec), date }).catch((e) => {
+      findSalesEditFor(norm.customer, { store: storeOf(rec), date }).catch((e) => {
         console.warn(`drive lookup failed for "${norm.customer.name}": ${e.message}`);
         return null;
       }),
@@ -470,7 +483,7 @@ app.get('/api/audit', async (req, res) => {
 
     let file;
     try {
-      file = await findSalesEditPdf(lookupName, {
+      file = await findSalesEditFor(jsonNorm.customer, {
         store: storeOf(rec), date, invoiceId: jsonNorm.id, sessionId: sessionOf(req),
       });
     } catch (e) {
@@ -486,7 +499,10 @@ app.get('/api/audit', async (req, res) => {
     // Say so when the sale's folder is there and only the RV paperwork is
     // missing from it — that is a different job for whoever reads this.
     const waiting = file ? null
-      : await findSaleFolderWithoutEdit(lookupName, { store: storeOf(rec), date }).catch(() => null);
+      : (await findSaleFolderWithoutEdit(lookupName, { store: storeOf(rec), date }).catch(() => null)
+        || (jsonNorm.customer.name2
+          ? await findSaleFolderWithoutEdit(jsonNorm.customer.name2, { store: storeOf(rec), date }).catch(() => null)
+          : null));
     // No name on file comes near. The sale may still be there under another
     // name entirely, so look through that day's sales for the one with this
     // ticket's total and its address or a phone number. (Not for a return,

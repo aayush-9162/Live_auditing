@@ -550,6 +550,12 @@ function renderAudit(data) {
 
   // A delivery line picked from a store with no "T" on RV.
   const noT = ((data.transfer && data.transfer.lines) || []).filter((l) => !l.marked && !l.tookWith);
+  // A line RV is shipping with no location given ("NO LOC ASSGN").
+  const noLoc = data.noLocation || [];
+  const noLocBanner = noLoc.length
+    ? `<div class="banner warn" style="margin-bottom:14px;"><b>No location assigned.</b> RV has ${noLoc.length === 1 ? 'this line' : 'these lines'} at <code>NO LOC ASSGN</code>, so ${noLoc.length === 1 ? 'it has' : 'they have'} no place to be picked from: ${noLoc.map((l) => `<code>${esc(l.itemId)}</code> ${esc(l.product)}${l.ticketLoc ? ` (Ticket: <code>${esc(l.ticketLoc)}</code>)` : ''}`).join('; ')}. Assign the location on the sale in RV.</div>`
+    : '';
+
   const transferBanner = noT.length
     ? `<div class="banner warn" style="margin-bottom:14px;"><b>Transfer not set.</b> This is a delivery and ${noT.length === 1 ? 'this line is' : 'these lines are'} picked from a store, so ${noT.length === 1 ? 'it needs' : 'they need'} a <code>T</code> (transfer to 999) in front of the location on RV: ${noT.map((l) => `<code>${esc(l.itemId)}</code> ${esc(l.product)} at <code>${esc(l.place)}</code>`).join('; ')}.</div>`
     : '';
@@ -583,6 +589,7 @@ function renderAudit(data) {
     ${receiptBanner}
     ${viaBanner}
     ${transferBanner}
+    ${noLocBanner}
     ${ret ? returnPanel(data) : ''}
 
     <div class="summary-chips">
@@ -786,7 +793,7 @@ function renderRvViewer(rv, diffs = [], sellers = []) {
         <td class="c">${esc(ovr)}</td>
         <td class="r">${disc ? fmtMoney(disc) : ''}</td>
         <td class="r ${itemHas(itemId, 'extPrice') ? 'rv-mismatch' : ''}">${fmtMoney(ext)}</td>
-        <td class="${noTransfer ? 'rv-mismatch' : (it.__transfer ? 'rv-transfer-cell' : '')}"${noTransfer ? ' title="Delivery from a store: this line should be marked T (transfer to 999)"' : ''}>${esc(poLoc)}${noTransfer ? ' — no T' : ''}</td>
+        <td class="${(noTransfer || it.__no_loc) ? 'rv-mismatch' : (it.__transfer ? 'rv-transfer-cell' : '')}"${noTransfer ? ' title="Delivery from a store: this line should be marked T (transfer to 999)"' : (it.__no_loc ? ' title="RV has no location for this line — assign one on the sale"' : '')}>${esc(poLoc)}${noTransfer ? ' — no T' : ''}</td>
       </tr>`;
   }).join('');
 
@@ -1559,7 +1566,8 @@ function renderItemBlock(it, key, diffSet) {
     ['extendedPrice', 'Ext. Price',  it.extendedPrice == null ? '' : '$' + num(it.extendedPrice), diffSet.has(`${prefix}/extPrice`)],
     // Where the line is picked from. On RV a "T" in front means it is set to
     // transfer to the warehouse (999), which a delivery from a store needs.
-    ['loc',           'Location',    itemLocation(it),                      diffSet.has(`${prefix}/transfer`)],
+    // "NO LOC ASSGN" there means RV was never told where the line is.
+    ['loc',           'Location',    itemLocation(it),                      diffSet.has(`${prefix}/transfer`) || diffSet.has(`${prefix}/location`)],
   ];
 
   const visibleRows = hideMatchedRows ? rows.filter(([, , , isDiff]) => isDiff) : rows;

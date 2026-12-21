@@ -34,6 +34,24 @@ function normalizePhone(s) {
   return digits;
 }
 
+// The Ticket has two name boxes. The second is used three ways:
+//  - a second person, in full — "Billy Lisenbee" / "Janet Lisenbee" — and RV
+//    files the sale under either of them;
+//  - a second person by first name only — "Billy Lisenbee" / "Janet";
+//  - the surname, when only the first name went in the first box — "Tony" /
+//    "Barfield" is one customer, Tony Barfield.
+// Comes back as the customer's name and, where there is one, the second
+// person's.
+function ticketNames(bill) {
+  const first = toStr(bill.name1);
+  const second = toStr(bill.name2);
+  const oneWord = (s) => Boolean(s) && !/\s/.test(s);
+  if (!second) return { name: first, name2: '' };
+  if (oneWord(first) && oneWord(second)) return { name: `${first} ${second}`, name2: '' };
+  if (first && oneWord(second)) return { name: first, name2: `${second} ${first.split(/\s+/).pop()}` };
+  return { name: first, name2: second };
+}
+
 function blankIfNone(s) {
   return /^(n\/?a|none|-+)$/i.test(String(s || '').trim()) ? '' : s;
 }
@@ -142,7 +160,7 @@ function normalizeInvoice(rec) {
     })(),
 
     customer: {
-      name: toStr(bill.name1),
+      ...ticketNames(bill),
       cell: normalizePhone(bill.cell),
       home: normalizePhone(bill.home) || normalizePhone(bill.cell),
       // False when the home box was left empty and the cell stands in for it.
@@ -156,7 +174,7 @@ function normalizeInvoice(rec) {
         zip:      toStr(bill.zip),
       },
       delivery: {
-        name:     sameAsBilling ? toStr(bill.name1) : toStr(delivSrc.name1),
+        name:     sameAsBilling ? ticketNames(bill).name : toStr(delivSrc.name1),
         address:  toStr(delivSrc.address_1),
         address2: toStr(delivSrc.address_2),
         city:     toStr(delivSrc.city),

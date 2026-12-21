@@ -50,8 +50,16 @@ function emailsAgree(ticket, rv) {
 }
 
 function diffCustomer(a, b, out) {
-  if (!namesMatch(a.name, b.name)) pushDiff(out, 'customer', 'name', a.name, b.name);
-  if (!eqStr(a.cell, b.cell))      pushDiff(out, 'customer', 'cell', a.cell, b.cell);
+  // A Ticket written for two people ("Billy Lisenbee" with "Janet Lisenbee"
+  // in the second name box) is one RV customer, filed under either of them.
+  const nameOk = namesMatch(a.name, b.name) || (Boolean(a.name2) && namesMatch(a.name2, b.name));
+  if (!nameOk) pushDiff(out, 'customer', 'name', [a.name, a.name2].filter(Boolean).join(' / '), b.name);
+  // A Ticket whose one number is in the home box (the cell left as zeros) has
+  // no cell to compare. RV prints such a customer with a "Home:" line only,
+  // and that number is read as its cell as well — so RV's cell is then the
+  // Ticket's home number, which is no difference at all.
+  const cellOk = eqStr(a.cell, b.cell) || (!a.cell && Boolean(a.home) && eqStr(a.home, b.cell));
+  if (!cellOk)                     pushDiff(out, 'customer', 'cell', a.cell, b.cell);
   // No home number on the Ticket means there is nothing to hold RV to: RV
   // keeps the one from the customer's earlier sales (same as the email).
   if (a.homeGiven !== false && !eqStr(a.home, b.home)) pushDiff(out, 'customer', 'home', a.home, b.home);
@@ -1093,6 +1101,34 @@ function diffTransfers(jsonInvoice, mssqlRecord, out) {
   return { checked: true, lines };
 }
 
+// Lines left at "NO LOC ASSGN".
+//
+// A line RV is shipping has to say where it is picked from — "999 42000",
+// "001 R1C00 T". Where RV prints "NO LOC ASSGN" instead, nobody has given it a
+// place: it cannot be pulled, and on a delivery it cannot be set to transfer
+// either. That is an error on any sale, pickup or delivery. (A line that is
+// back ordered prints no location at all, which is as it should be.)
+//
+// Returns the lines found, for the warning on screen.
+function diffLocations(jsonInvoice, mssqlRecord, out) {
+  const ticketLoc = new Map((jsonInvoice.items || []).map((it) => [normalizeItemId(it.itemId), it.loc]));
+  const lines = [];
+  for (const m of mssqlRecord.items || []) {
+    const rows = (m.locRows || []).filter((r) => r.noLoc);
+    if (!rows.length) continue;
+    const picked = ticketLoc.get(normalizeItemId(m.itemId));
+    lines.push({
+      itemId: m.itemId,
+      product: [m.ven, m.sku].filter(Boolean).join(' '),
+      qty: rows.reduce((n, r) => n + (Number(r.qty) || 0), 0),
+      ticketLoc: picked || '',
+    });
+    pushDiff(out, 'items', `${itemLabel(m)}/location`,
+      picked ? `a location (Ticket: ${picked})` : 'a location', 'NO LOC ASSGN');
+  }
+  return lines;
+}
+
 // A ticket that sells no goods, only a charge — "Add delivery to sale
 // #1308290" — is an add-on to a sale made earlier. Its own totals are just
 // the charge, so against the whole RV sale every figure and every line would
@@ -1124,6 +1160,7 @@ function compareAddOn(jsonInvoice, mssqlRecord) {
   // Adding delivery to a sale is exactly when its store lines start to need
   // a transfer.
   const transfer = diffTransfers(jsonInvoice, mssqlRecord, out);
+  const noLocation = diffLocations(jsonInvoice, mssqlRecord, out);
   return {
     matched: true,
     diffs: out,
@@ -1131,6 +1168,8 @@ function compareAddOn(jsonInvoice, mssqlRecord) {
     mssql: mssqlRecord,
     transferChecked: transfer.checked,
     transfer,
+    // RV lines left at "NO LOC ASSGN".
+    noLocation,
     packageReconciled: { jsonIds: [], mssqlIds: [] },
   };
 }
@@ -1185,6 +1224,7 @@ function compareGoodsAddOn(jsonInvoice, mssqlRecord, goods) {
   jsonInvoice.addOn = { goods: true, lines: added, saleOrderDate };
 
   const transfer = diffTransfers(jsonInvoice, mssqlRecord, out);
+  const noLocation = diffLocations(jsonInvoice, mssqlRecord, out);
   return {
     matched: true,
     diffs: out,
@@ -1192,6 +1232,8 @@ function compareGoodsAddOn(jsonInvoice, mssqlRecord, goods) {
     mssql: mssqlRecord,
     transferChecked: transfer.checked,
     transfer,
+    // RV lines left at "NO LOC ASSGN".
+    noLocation,
     packageReconciled: { jsonIds: [], mssqlIds: [] },
     itemPairs: link.itemPairs || [],
   };
@@ -1244,6 +1286,7 @@ function compare(jsonInvoice, mssqlRecord) {
   diffPackages(jsonInvoice.packages, mssqlRecord.packages, out, pkgLink, mssqlRecord.items);
   diffItems(jsonInvoice.items, mssqlRecord.items, out, pkgLink);
   const transfer = diffTransfers(jsonInvoice, mssqlRecord, out);
+  const noLocation = diffLocations(jsonInvoice, mssqlRecord, out);
   return {
     matched: true,
     diffs: out,
@@ -1251,6 +1294,8 @@ function compare(jsonInvoice, mssqlRecord) {
     mssql: mssqlRecord,
     transferChecked: transfer.checked,
     transfer,
+    // RV lines left at "NO LOC ASSGN".
+    noLocation,
     // Rows the two sides account for differently but agree on, via a package.
     packageReconciled: { jsonIds: pkgLink.jsonIds, mssqlIds: pkgLink.mssqlIds },
     // Generic "*" lines matched although the two sides key them differently.
