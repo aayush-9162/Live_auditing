@@ -306,12 +306,17 @@ function normalizeMssqlRows(headerRows, itemRows = []) {
         });
     })(),
     fees: (() => {
-      const totals = { deliveryCharge: 0, carePlanCharge: 0 };
+      // carePlanItems: which plan RV sold, for a Ticket that names the plan
+      // as a line of its own instead of using the care-plan box.
+      const totals = { deliveryCharge: 0, carePlanCharge: 0, carePlanItems: [] };
       for (const r of (itemRows || [])) {
         const it = normalizeItem(r);
         const kind = feeTypeOf(it);
         if (kind === 'delivery')  totals.deliveryCharge  += Number(it.extendedPrice) || 0;
-        if (kind === 'carePlan')  totals.carePlanCharge += Number(it.extendedPrice) || 0;
+        if (kind === 'carePlan') {
+          totals.carePlanCharge += Number(it.extendedPrice) || 0;
+          totals.carePlanItems.push({ itemId: it.itemId, label: [it.ven, it.sku].filter(Boolean).join(' ') });
+        }
       }
       return totals;
     })(),

@@ -532,6 +532,12 @@ function renderAudit(data) {
     ? `<div class="banner" style="margin-bottom:14px;background:var(--surface);border-color:var(--border-soft);"><b>Delivery billed on a line.</b> This ticket charges delivery ${billed.feeBox ? `as a fee of $${num(billed.feeBox)} and ` : ''}on ${billed.lines.map((l) => `the line <code>${esc(l.label)}</code> ($${num(l.amount)})`).join(' and ')}. RV has one delivery charge, so ${billed.feeBox || billed.lines.length > 1 ? 'they are added up and ' : 'it is '}compared with that — $${num(json.fees.deliveryCharge)} in all — and the line is left out of the items.</div>`
     : '';
 
+  // The ticket sells the care plan as a line instead of using the fee box.
+  const plan = json.carePlanBilledAs;
+  const carePlanBanner = plan
+    ? `<div class="banner" style="margin-bottom:14px;background:var(--surface);border-color:var(--border-soft);"><b>Care plan sold on a line.</b> This ticket sells the care plan as ${plan.lines.map((l) => `the line <code>${esc(l.label)}</code> ($${num(l.amount)})`).join(' and ')}${plan.feeBox ? `, with $${num(plan.feeBox)} in the fee box as well` : ''}. RV has the plan as one charge, so it is compared with that — $${num(json.fees.carePlanCharge)} — and the line is left out of the items.</div>`
+    : '';
+
   // RV put this ticket and another of the customer's through as one sale.
   const combined = (json.combinedWith || []);
   const combinedBanner = combined.length
@@ -582,6 +588,7 @@ function renderAudit(data) {
     ${folderBanner}
     ${addOnBanner}
     ${deliveryLinesBanner}
+    ${carePlanBanner}
     ${combinedBanner}
     ${otherTicketBanner}
     ${laterReturnBanner}
@@ -1175,6 +1182,8 @@ function sideCard(title, source, rec, side, diffSet, itemOrder, pkgView = {}, ex
     ['__SECTION__',                   'FEES',           ''],
     ['totals/fees.deliveryCharge',    'Delivery',       '$' + num((rec.fees||{}).deliveryCharge)],
     ['totals/fees.carePlanCharge',    'Care Plan',      '$' + num((rec.fees||{}).carePlanCharge)],
+    // Only on a ticket that sells the plan as a line, which names the plan.
+    ...((rec.fees || {}).carePlanItem ? [['totals/fees.carePlanItem', 'Care Plan item', rec.fees.carePlanItem]] : []),
   ];
 
   // When hide-matched is on, suppress rows that aren't in diffSet, and drop

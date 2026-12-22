@@ -29,7 +29,7 @@ const COLUMNS = [
   { id: 'paid',     group: 'Totals',   label: 'Paid',        keys: ['totals/amountPaid'] },
   { id: 'balance',  group: 'Totals',   label: 'Balance',     keys: ['totals/balanceDue'] },
   { id: 'terms',    group: 'Totals',   label: 'Terms',       keys: ['totals/terms'] },
-  { id: 'fees',     group: 'Totals',   label: 'Fees',        keys: ['totals/fees.deliveryCharge', 'totals/fees.carePlanCharge'] },
+  { id: 'fees',     group: 'Totals',   label: 'Fees',        keys: ['totals/fees.deliveryCharge', 'totals/fees.carePlanCharge', 'totals/fees.carePlanItem'] },
   { id: 'packages', group: 'Lines',    label: 'Packages',    groupKey: 'packages' },
   { id: 'items',    group: 'Lines',    label: 'Items',       groupKey: 'items' },
   // A delivery line picked from a store has to be marked "T" on RV (transfer
@@ -54,7 +54,7 @@ const FIELD_NAMES = {
   'dates/deliveryVia': 'Delivery route',
   'totals/subtotal': 'Subtotal', 'totals/tax': 'Tax', 'totals/total': 'Total', 'totals/amountPaid': 'Paid',
   'totals/balanceDue': 'Balance due', 'totals/terms': 'Terms',
-  'totals/fees.deliveryCharge': 'Delivery charge', 'totals/fees.carePlanCharge': 'Care plan charge',
+  'totals/fees.deliveryCharge': 'Delivery charge', 'totals/fees.carePlanCharge': 'Care plan charge', 'totals/fees.carePlanItem': 'Care plan item',
 };
 
 let invoices = [];            // the day's tickets, as /api/invoices lists them

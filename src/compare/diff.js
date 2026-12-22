@@ -131,8 +131,11 @@ function noteGivesDelivery(ticketNote, rvNote, rvDate) {
   // Written loosely on both sides: "deliver with sale 1317350", "Please
   // deliver rug with sale #1313780", "deliver with sale no.1313780".
   const withSale = (s) => [...String(s || '').matchAll(/\bdeliver\w*(?:\s+\w+){0,3}?\s+with\s+(?:sale\s*)?(?:no\.?|number|#)?\s*(\d{6,8})\b/gi)].map((m) => m[1]);
+  // The Ticket may put it shorter still — "attatch to 1316240" — where RV has
+  // "CLEAR for Delivery with sale 1316240".
+  const attachedTo = (s) => [...String(s || '').matchAll(/\b(?:att?a?t?ch\w*|add\w*|combine\w*)(?:\s+\w+){0,3}?\s+(?:to|with)\s+(?:sale\s*)?(?:no\.?|number|#)?\s*(\d{6,8})\b/gi)].map((m) => m[1]);
   const rvSales = withSale(rvNote);
-  return withSale(text).some((n) => rvSales.includes(n));
+  return withSale(text).concat(attachedTo(text)).some((n) => rvSales.includes(n));
 }
 
 function diffTotals(a, b, out, opts = {}) {
@@ -457,10 +460,17 @@ function diffItems(jsonItems, mssqlItems, out, link = null) {
       // What is missing is kept apart by where the Ticket wrote it, so the
       // mismatch can name the one box that is off — the cover "ANQUIALLA"
       // against RV's "ANQUILLA" — and leave a matching SKU and grade alone.
+      // RV gives some grades as the price band they fall in: "G7-9" is grades
+      // 7 to 9, so the Ticket's grade 8 (or "3r" against "G1-3") is that one.
+      const band = [m.sku, m.cover, m.grade].filter(Boolean).join(' ').match(/\bG(\d{1,2})\s*-\s*(\d{1,2})\b/i);
+      const gradeInBand = (g) => {
+        const n = String(g).match(/^0*(\d{1,2})[a-z]?$/);
+        return Boolean(band && n) && Number(n[1]) >= Number(band[1]) && Number(n[1]) <= Number(band[2]);
+      };
       const notOnRv = {
         sku:   (textOnRv || skuOnRv)   ? [] : productBag(j.sku).filter((w) => !onRv(w)),
         cover: (textOnRv || coverOnRv) ? [] : productBag(j.cover).filter((w) => !onRv(w)),
-        grade: productBag(j.grade).filter((g) => !gradeOnRv(g)),
+        grade: productBag(j.grade).filter((g) => !gradeOnRv(g) && !gradeInBand(g)),
       };
       const only = ['sku', 'cover', 'grade'].filter((part) => notOnRv[part].length);
       if (only.length) {
@@ -869,7 +879,32 @@ function linkSetLines(jsonInvoice, mssqlRecord, link) {
       const mw = productBag(m.sku, m.cover, m.grade);
       return mw.includes(model) && parts.some((p) => p.words.some((w) => mw.includes(w)));
     });
-    if (pieces.length < 2) continue;
+
+    // A piece of the set the Ticket also sells on a line of its own: a table
+    // with six chairs, "PCD581 26B/26T/01(6)", and two more chairs "PCD581
+    // 01". RV has the one chair item for all eight, so the set's six are
+    // counted in with the Ticket's own two. Only where RV has more than the
+    // Ticket's own line — otherwise the line is compared as it stands.
+    const names = (it, part) => {
+      const bag = productBag(it.sku, it.cover, it.grade);
+      return bag.includes(model) && part.words.some((w) => bag.includes(w));
+    };
+    const qtyOf = (items, k) => items.filter((it) => itemKey(it) === k)
+      .reduce((n, it) => n + (Number(it.qty) || 0), 0);
+    const shared = [];
+    for (const part of parts) {
+      if (pieces.some((m) => names(m, part))) continue;
+      const own = jsonItems.find((j) => j !== line && eqStr(j.ven, line.ven)
+        && rvIds.has(normalizeItemId(j.itemId)) && names(j, part));
+      if (!own) continue;
+      const k = itemKey(own);
+      if (qtyOf(mssqlItems, k) <= qtyOf(jsonItems, k)) continue;
+      shared.push({ part, k });
+    }
+    // Two pieces make a set. One of them may be such a shared line: "D310
+    // 15/01", a drop-leaf table with two chairs, on a ticket that sells two
+    // more of the chairs — RV then has only the table as a line of its own.
+    if (!pieces.length || pieces.length + shared.length < 2) continue;
 
     // Most of what the Ticket calls the set must be spelled out by the pieces.
     const pieceWords = new Set(productBag(...pieces.flatMap((m) => [m.sku, m.cover, m.grade])));
@@ -885,26 +920,14 @@ function linkSetLines(jsonInvoice, mssqlRecord, link) {
     }
     link.setPieces.set(id, pieces.map((m) => normalizeItemId(m.itemId)));
 
-    // A piece of the set the Ticket also sells on a line of its own: a table
-    // with six chairs, "PCD581 26B/26T/01(6)", and two more chairs "PCD581
-    // 01". RV has the one chair item for all eight, so the set's six are
-    // counted in with the Ticket's own two. Only where RV has more than the
-    // Ticket's own line — otherwise the line is compared as it stands.
+    // How many of a shared piece the set holds: the number in brackets in the
+    // SKU ("01(6)") or, where the SKU gives none, the one in the description
+    // ("DROP LEAF TABLE W/2 SIDE CHAIRS") when only one piece is shared.
     link.setQty = link.setQty || new Map();
-    const names = (it, part) => {
-      const bag = productBag(it.sku, it.cover, it.grade);
-      return bag.includes(model) && part.words.some((w) => bag.includes(w));
-    };
-    const qtyOf = (items, k) => items.filter((it) => itemKey(it) === k)
-      .reduce((n, it) => n + (Number(it.qty) || 0), 0);
-    for (const part of parts) {
-      if (pieces.some((m) => names(m, part))) continue;
-      const own = jsonItems.find((j) => j !== line && eqStr(j.ven, line.ven)
-        && rvIds.has(normalizeItemId(j.itemId)) && names(j, part));
-      if (!own) continue;
-      const k = itemKey(own);
-      if (qtyOf(mssqlItems, k) <= qtyOf(jsonItems, k)) continue;
-      link.setQty.set(k, (link.setQty.get(k) || 0) + (part.count || 1) * (Number(line.qty) || 1));
+    const described = Number((String(line.description || '').match(/\bW\/\s*(\d{1,2})\b/i) || [])[1]) || 0;
+    for (const { part, k } of shared) {
+      const count = part.count > 1 ? part.count : ((shared.length === 1 && described) || 1);
+      link.setQty.set(k, (link.setQty.get(k) || 0) + count * (Number(line.qty) || 1));
     }
   }
 }
@@ -1139,6 +1162,11 @@ function isChargeLine(it) {
   return String(it.ven || '').toUpperCase() === 'CFC' && /\b(DELIVERY|SETUP|SHIP|HANDLING|FREIGHT)\b/.test(text);
 }
 
+// A care plan sold as a line: the same test RV's rows are sorted by.
+function isCarePlanLine(it) {
+  return String(it.ven || '').toUpperCase() === 'USLD' && /\b(SVC|CARE|WARRANTY)\b/i.test(String(it.sku || ''));
+}
+
 function compareAddOn(jsonInvoice, mssqlRecord) {
   const out = [];
   diffDeliveryVia(jsonInvoice, mssqlRecord, out);
@@ -1274,6 +1302,35 @@ function compare(jsonInvoice, mssqlRecord) {
       feeBox: inBox,
       lines: feeLines.map((it) => ({ label: [it.ven, it.sku].filter(Boolean).join(' '), amount: amount(it) })),
     };
+  }
+  // The care plan is normally the amount in its fee box. It can instead be
+  // sold as a line — vendor USLD, "SCNA SC TC VIPPET TOTAL CARE", 300.00 —
+  // with the box left at 0. RV has the plan as one charge either way, so the
+  // line belongs with the fee, and it also says which plan was sold.
+  const planLines = (jsonInvoice.items || []).filter(isCarePlanLine);
+  if (planLines.length) {
+    const amount = (it) => (Number(it.extendedPrice) || 0) * (Number(it.qty) || 1);
+    const inBox = Number((jsonInvoice.fees || {}).carePlanCharge) || 0;
+    const onLines = planLines.reduce((a, it) => a + amount(it), 0);
+    const name = (it) => [normalizeItemId(it.itemId), it.label || [it.ven, it.sku].filter(Boolean).join(' ')].filter(Boolean).join(' ');
+    jsonInvoice.fees = {
+      ...(jsonInvoice.fees || {}),
+      carePlanCharge: Math.round((inBox + onLines) * 100) / 100,
+      carePlanItem: planLines.map(name).join(', '),
+    };
+    jsonInvoice.items = (jsonInvoice.items || []).filter((it) => !isCarePlanLine(it));
+    jsonInvoice.carePlanBilledAs = {
+      feeBox: inBox,
+      lines: planLines.map((it) => ({ label: [it.ven, it.sku].filter(Boolean).join(' '), amount: amount(it) })),
+    };
+    const rvPlans = (mssqlRecord.fees || {}).carePlanItems || [];
+    mssqlRecord.fees = { ...(mssqlRecord.fees || {}), carePlanItem: rvPlans.map(name).join(', ') };
+    // The plan named on the Ticket has to be the one on RV.
+    const rvIds = new Set(rvPlans.map((p) => normalizeItemId(p.itemId)));
+    const other = planLines.filter((it) => normalizeItemId(it.itemId) && !rvIds.has(normalizeItemId(it.itemId)));
+    if (other.length && rvPlans.length) {
+      pushDiff(out, 'totals', 'fees.carePlanItem', jsonInvoice.fees.carePlanItem, mssqlRecord.fees.carePlanItem);
+    }
   }
   diffDeliveryVia(jsonInvoice, mssqlRecord, out);
   diffFees(jsonInvoice, mssqlRecord, out);
