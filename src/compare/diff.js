@@ -23,7 +23,9 @@ function eqCity(a, b) {
 function eqNum(a, b, tol = 0.01) {
   const x = Number(a) || 0;
   const y = Number(b) || 0;
-  return Math.abs(x - y) <= tol;
+  // A cent apart is within tolerance, but binary arithmetic makes 2799.01 -
+  // 2799 come out a hair over 0.01, so the limit is given that much room.
+  return Math.abs(x - y) <= tol + 1e-6;
 }
 
 function pushDiff(out, group, field, jsonVal, mssqlVal) {
@@ -1171,7 +1173,11 @@ function compareAddOn(jsonInvoice, mssqlRecord) {
   const out = [];
   diffDeliveryVia(jsonInvoice, mssqlRecord, out);
   diffCustomer(jsonInvoice.customer, mssqlRecord.customer, out);
-  if (!deliveryDatesAgree(jsonInvoice.dates, mssqlRecord.dates, { ticket: jsonInvoice.notes, rv: mssqlRecord.notes })) {
+  // An add-on left on "ASAP" names no date of its own — "delivery will be
+  // comp for when chair arrives on sale #1309790" — so it goes out when the
+  // sale does, on whatever date the sale already has.
+  const ridesWithSale = String(jsonInvoice.dates.effective || '').toUpperCase() === 'ASAP';
+  if (!ridesWithSale && !deliveryDatesAgree(jsonInvoice.dates, mssqlRecord.dates, { ticket: jsonInvoice.notes, rv: mssqlRecord.notes })) {
     pushDiff(out, 'dates', 'delivery', jsonInvoice.dates.effective, mssqlRecord.dates.effective);
   }
   // The charge is everything the ticket bills: its lines plus the fee box
@@ -1230,7 +1236,11 @@ function compareGoodsAddOn(jsonInvoice, mssqlRecord, goods) {
   const saleOrderDate = (mssqlRecord.dates && mssqlRecord.dates.order) || jsonInvoice.dates.order;
   diffDeliveryVia({ ...jsonInvoice, dates: { ...jsonInvoice.dates, order: saleOrderDate } }, mssqlRecord, out);
   diffCustomer(jsonInvoice.customer, mssqlRecord.customer, out);
-  if (!deliveryDatesAgree(jsonInvoice.dates, mssqlRecord.dates, { ticket: jsonInvoice.notes, rv: mssqlRecord.notes })) {
+  // An add-on left on "ASAP" names no date of its own — "delivery will be
+  // comp for when chair arrives on sale #1309790" — so it goes out when the
+  // sale does, on whatever date the sale already has.
+  const ridesWithSale = String(jsonInvoice.dates.effective || '').toUpperCase() === 'ASAP';
+  if (!ridesWithSale && !deliveryDatesAgree(jsonInvoice.dates, mssqlRecord.dates, { ticket: jsonInvoice.notes, rv: mssqlRecord.notes })) {
     pushDiff(out, 'dates', 'delivery', jsonInvoice.dates.effective, mssqlRecord.dates.effective);
   }
 

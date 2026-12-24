@@ -555,6 +555,9 @@ function parseTotals(lines, from, anchors) {
     saleAmt: null, saleTax: null, cashPrice: null,
     amtRecd: null, downPayment: null, cost: null,
     grossMarginPct: null, lineItemCount: null,
+    // SALE AMT under REMAINING: less than the whole sale once part of it has
+    // been delivered, because delivered lines are no longer printed.
+    saleAmtRemaining: null,
   };
   const remarks = [];
   const cashBreakdown = [];
@@ -572,7 +575,13 @@ function parseTotals(lines, from, anchors) {
   let origOrderX = null;
   for (let i = from; i < lines.length; i++) {
     const cell = lines[i].cells.find((c) => c.str.toUpperCase() === 'ORIG-ORDER');
-    if (cell) { origOrderX = cell.x; break; }
+    if (cell) {
+      origOrderX = cell.x;
+      const rest = lines[i].cells.find((c) => c.str.toUpperCase() === 'REMAINING');
+      const amtLine = lines.slice(i + 1, i + 3).find((l) => lineHas(l, 'SALE AMT:'));
+      if (rest && amtLine) totals.saleAmtRemaining = numberAfterLabel(amtLine, 'SALE AMT:', rest.x);
+      break;
+    }
   }
 
   for (let i = from; i < lines.length; i++) {
@@ -873,6 +882,9 @@ function buildRows({ customer, info, items, totals, salesperson, remarks, cashBr
     __gross_margin_pct: totals.grossMarginPct,
     __line_item_count:  totals.lineItemCount,
     __page_count:       pageCount,
+    // The sale as ordered and what of it is still to go out (see parseTotals).
+    __sale_amt_orig:      subtotal,
+    __sale_amt_remaining: totals.saleAmtRemaining,
   };
 
   const custMaster = {

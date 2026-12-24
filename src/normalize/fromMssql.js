@@ -298,7 +298,9 @@ function normalizeMssqlRows(headerRows, itemRows = []) {
           return {
             // Unique on the sale even when RV printed two roll-ups as "*PKG".
             key:     toStr(r.__package_key || r.sale_item),
-            label:   [it.ven, it.sku, it.cover].filter(Boolean).join(' ') || toStr(r.sale_item),
+            // The grade is part of the name RV prints ("… CRDW GB"), between
+            // the SKU and the cover.
+            label:   [it.ven, it.sku, it.grade, it.cover].filter(Boolean).join(' ') || toStr(r.sale_item),
             price:   toNumber(r.sale_price),
             itemIds: (r.__member_item_ids || []).map((id) => stripLeadingZeros(trimAll(id))),
             description: it.description,

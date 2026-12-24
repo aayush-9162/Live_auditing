@@ -236,13 +236,29 @@ function compareReturn(jsonInvoice, mssqlRecord, ctx = {}) {
     for (const a of o.added || []) { const id = bareId(a.itemId); if (id) addOrig(id, a.qty); }
   }
 
+  // Part of the sale may have gone out already — "took one table with" — and
+  // RV no longer prints a delivered line: its SALE AMT then reads less under
+  // REMAINING than under ORIG-ORDER (1,045.98 of 1,399.00). A unit the ticket
+  // expects to remain that is not printed has been delivered, not lost, when
+  // what RV counts as delivered covers its price.
+  const head = mssqlRecord._raw || {};
+  const deliveredValue = (head.__sale_amt_remaining != null && head.__sale_amt_orig != null)
+    ? r2((Number(head.__sale_amt_orig) || 0) - (Number(head.__sale_amt_remaining) || 0))
+    : 0;
+  const unitPrice = new Map();
+  for (const r of returned) if (r.itemId) unitPrice.set(r.itemId, Number(r.extendedPrice) || 0);
+
   const verdict = new Map();
   for (const [id, d] of perId) {
     const rv = onRv.get(id) || { pos: 0, neg: 0 };
     if (mode === 'in-place') {
       const expected = Math.max(0, (origQty.get(id) || 0) - d.returned + d.added);
       const actual = rv.pos - rv.neg;
-      verdict.set(id, { ok: actual === expected, expected, actual });
+      const short = expected - actual;
+      const price = unitPrice.get(id) || 0;
+      const delivered = short > 0 && deliveredValue > 0.005 && price > 0
+        && short * price <= deliveredValue * 1.03 + 0.5 ? short : 0;
+      verdict.set(id, { ok: actual + delivered === expected, expected, actual, delivered });
     } else {
       // A line returned and put straight back changes nothing, and RV may
       // leave it off the return sale rather than show it going out and in.
@@ -308,6 +324,7 @@ function compareReturn(jsonInvoice, mssqlRecord, ctx = {}) {
         ? `returned ${r.returnQty} — should be off the sale`
         : `returned ${r.returnQty}${d.added ? `, ${d.added} added under the same item id` : ''} — ${v.expected} should remain`;
       line.rv = v.actual === 0 ? 'not on the RV sale' : `qty ${v.actual} on the RV sale`;
+      if (v.delivered) line.rv += ` — ${v.delivered} already delivered, which RV no longer lists`;
       line.ok = v.ok;
       if (!v.ok) {
         if (v.expected === 0) flag(r.itemId, `returned:${label}`, 'returned — should be off the sale', `still on the RV sale (qty ${v.actual})`);
