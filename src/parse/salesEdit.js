@@ -784,9 +784,22 @@ const REMARKS_DATE_RE = new RegExp(
   'gi',
 );
 
+// The same thing said as a sentence, with what is collected and where in
+// between: "CUSTOMER WILL PICK RECLINER UP FROM WAREHOUSE ON 12/30/2026",
+// "will pick up the sofa on 1/4". Here the date has to follow "on" or "by",
+// and only plain words may stand between — a full stop ends the search — so
+// it is still the date of this pickup and not of something else.
+const REMARKS_SENTENCE_RE = new RegExp(
+  '\\bpick(?:s|ed|ing)?(?:\\s+[\\w\']+){0,3}?\\s*-?\\s*up\\b' +
+  '(?:\\s+[\\w\']+){0,5}?\\s+(?:on|by)\\s+' +
+  '(\\d{1,2})([-/.])(\\d{1,2})(?:[-/.](\\d{4}|\\d{2}))?(?!\\d)',
+  'gi',
+);
+
 function pickupDateFromRemarks(text, saleDate = '') {
   const sale = /^(\d{1,2})\/\d{1,2}\/(\d{4})$/.exec(String(saleDate || '').trim());
-  for (const m of String(text || '').matchAll(REMARKS_DATE_RE)) {
+  const found = [...String(text || '').matchAll(REMARKS_DATE_RE), ...String(text || '').matchAll(REMARKS_SENTENCE_RE)];
+  for (const m of found) {
     const [, mm, sep, dd, yy] = m;
     if (Number(mm) < 1 || Number(mm) > 12 || Number(dd) < 1 || Number(dd) > 31) continue;
     // A date that opens a new sentence and runs on into words is a dated
