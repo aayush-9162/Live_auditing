@@ -427,7 +427,9 @@ function renderAudit(data) {
   // write differently ("186B-SR4836" / "186B SR4836 CAROLINA CROSSING"). Where
   // the comparison paired two such lines, RV's takes the Ticket's key so both
   // cards show them as one line.
-  const pairKey = new Map((data.itemPairs || []).map((p) => [p.mssql, p.json]));
+  // (RV's line can be a catalogue item, keyed "id:1205692" by the comparison
+  // and "1205692" here.)
+  const pairKey = new Map((data.itemPairs || []).map((p) => [String(p.mssql).replace(/^id:/, ''), p.json]));
   for (const it of cardRv.items || []) {
     const k = itemKeyFor(it);
     if (pairKey.has(k)) it.__key = pairKey.get(k);
@@ -447,7 +449,7 @@ function renderAudit(data) {
   const pr = data.packageReconciled || {};
   const ticketPackageRows = new Set((pr.jsonIds || []).map((id) => itemKeyFor({ itemId: id })));
   const rvPackageMembers  = new Set((pr.mssqlIds || []).map((id) => itemKeyFor({ itemId: id })));
-  const reconciled = new Set([...ticketPackageRows, ...rvPackageMembers]);
+  const reconciled = new Set([...ticketPackageRows, ...rvPackageMembers, ...(pr.keys || [])]);
 
   const status = totalReal === 0
     ? `<div class="status-badge ok"><span class="dot"></span>All match</div>`

@@ -390,6 +390,28 @@ function diffItems(jsonItems, mssqlItems, out, link = null) {
     mMap.set(restJ[0], m);
     paired(restJ[0], restM[0]);
   }
+  // A line the Ticket writes as made-to-order can be a catalogue item on RV:
+  // "*LIBECASE", SKU "198-B650124-Gy", against RV's own item 1205692, "LIBE
+  // 198 B650124 GY SPACE SAVERS". The ids can never agree, so such a line is
+  // paired on what it is — same vendor, same quantity, and the whole of the
+  // Ticket's SKU at the start of RV's — and only where one RV line fits.
+  const runOf = (...parts) => parts.filter(Boolean).join('').toLowerCase().replace(/[^a-z0-9]/g, '');
+  for (const kj of looseJ) {
+    if (mMap.has(kj)) continue;
+    const j = jMap.get(kj);
+    const sku = runOf(j.sku);
+    if (sku.length < 6) continue;
+    const fits = [...mMap.keys()].filter((km) => {
+      if (!km.startsWith('id:') || jMap.has(km)) return false;
+      const m = mMap.get(km);
+      return eqStr(j.ven, m.ven) && eqNum(j.qty, m.qty) && runOf(m.sku, m.cover, m.grade).startsWith(sku);
+    });
+    if (fits.length !== 1) continue;
+    const m = mMap.get(fits[0]);
+    mMap.delete(fits[0]);
+    mMap.set(kj, m);
+    paired(kj, fits[0]);
+  }
 
   const seen = new Set();
   for (const [k, j] of jMap) {
@@ -469,9 +491,17 @@ function diffItems(jsonItems, mssqlItems, out, link = null) {
         const n = String(g).match(/^0*(\d{1,2})[a-z]?$/);
         return Boolean(band && n) && Number(n[1]) >= Number(band[1]) && Number(n[1]) <= Number(band[2]);
       };
+      // The Ticket's SKU can end in the colour code its cover box spells out:
+      // "198-B650124-Gy", cover "GREY". RV has the code, so the colour is
+      // there. The code has to be on both SKUs and shorten the word — same
+      // first and last letter, its letters in order.
+      const shortFor = (s, w) => /^[a-z]{2,}$/.test(s) && s.length < w.length
+        && s[0] === w[0] && s[s.length - 1] === w[w.length - 1]
+        && (() => { let i = 0; for (const ch of w) if (ch === s[i]) i++; return i === s.length; })();
+      const codeOnRv = (w) => productBag(j.sku).some((s) => shortFor(s, w) && rvWords.includes(s));
       const notOnRv = {
         sku:   (textOnRv || skuOnRv)   ? [] : productBag(j.sku).filter((w) => !onRv(w)),
-        cover: (textOnRv || coverOnRv) ? [] : productBag(j.cover).filter((w) => !onRv(w)),
+        cover: (textOnRv || coverOnRv) ? [] : productBag(j.cover).filter((w) => !onRv(w) && !codeOnRv(w)),
         grade: productBag(j.grade).filter((g) => !gradeOnRv(g) && !gradeInBand(g)),
       };
       const only = ['sku', 'cover', 'grade'].filter((part) => notOnRv[part].length);
@@ -499,14 +529,26 @@ function diffItems(jsonItems, mssqlItems, out, link = null) {
       // KIT") that both sides already have as "FK" in the SKU. Without those
       // the two say the same thing: "SOFA".
       const hasFk = rvWords.includes('fk') || productBag(j.sku).includes('fk');
+      // RV also adds the finish ("QUEEN SLEEPER FIN:MANHATTAN"), which the
+      // Ticket has in a box of its own.
       const core = (text) => {
-        let s = String(text || '').replace(/\bP\d\s*:\s*\S+/gi, ' ').replace(/\bPILL\w*\s*:.*$/i, ' ');
+        let s = String(text || '').replace(/\bP\d\s*:\s*\S+/gi, ' ').replace(/\bPILL\w*\s*:.*$/i, ' ')
+          .replace(/\bFIN\s*:\s*\S+/gi, ' ');
         if (hasFk) s = s.replace(/\b(?:w\/\s*|with\s+)?frame\s+kit\b/gi, ' ');
         return s.replace(/\s+/g, ' ').trim();
       };
+      // A size given on one side only is extra detail, not a disagreement:
+      // "SLEEPER SOFA" and "QUEEN SLEEPER" are the same piece, where "QUEEN
+      // SLEEPER" and "FULL SLEEPER" are not.
+      const sizeRe = () => /\b(?:cal(?:ifornia)?\s+|eastern\s+)?(?:twin(?:\s+xl)?|full|queen|king)\b/gi;
+      const unsized = (text) => text.replace(sizeRe(), ' ').replace(/\s+/g, ' ').trim();
       const descAgrees = () => {
         if (sameDesc(j.description, m.description)) return true;
-        if (core(j.description) && core(m.description) && sameDesc(core(j.description), core(m.description))) return true;
+        const cj = core(j.description);
+        const cm = core(m.description);
+        if (cj && cm && sameDesc(cj, cm)) return true;
+        if (cj && cm && sizeRe().test(cj) !== sizeRe().test(cm)
+          && unsized(cj) && unsized(cm) && softTextEqual(unsized(cj), unsized(cm))) return true;
         const onRvLine = new Set(rvWords);
         const onTicketLine = new Set(productBag(j.sku, j.cover, j.grade));
         const jAll = plain(j.description);
@@ -934,6 +976,61 @@ function linkSetLines(jsonInvoice, mssqlRecord, link) {
   }
 }
 
+// A bed the Ticket sells whole on a made-to-order line, and RV sells as its
+// pieces.
+//
+// A complete bed is ordered under the series number with "B" and a number on
+// the end: "B2640B8", FULL PANEL BED. RV has no such line, only the footboard
+// "B2640 84 …", the rails "B2640 86 …" and the headboard "B2640 87 …", all
+// under the same generic id. Left alone that is the bed missing from RV and
+// three lines missing from the Ticket.
+//
+// The pieces are RV's lines of that id and vendor whose SKU starts with the
+// series, in the Ticket's cover and quantity. The Ticket's size (FULL, QUEEN)
+// is still held against them.
+function linkBedLines(jsonInvoice, mssqlRecord, link, out) {
+  const jsonItems = jsonInvoice.items || [];
+  const mssqlItems = mssqlRecord.items || [];
+  const ticketKeys = new Set(jsonItems.map(itemKey));
+  const rvKeys = new Set(mssqlItems.map(itemKey));
+  const run = (...parts) => parts.filter(Boolean).join('').toLowerCase().replace(/[^a-z0-9]/g, '');
+  const sizes = (text) => String(text || '').toLowerCase().match(/\b(?:twin|full|queen|king)\b/g) || [];
+  link.pieceKeys = link.pieceKeys || [];
+
+  for (const line of jsonItems) {
+    const id = normalizeItemId(line.itemId);
+    const key = itemKey(line);
+    if (!id.startsWith('*') || rvKeys.has(key) || link.jsonConsumed.has(key)) continue;
+    const bed = run(line.sku).match(/^([a-z]{1,3}\d{3,5})b\d{1,2}$/);
+    if (!bed) continue;
+
+    const coverWords = productBag(line.cover).filter((w) => w.length >= 3);
+    const pieces = mssqlItems.filter((m) => {
+      const k = itemKey(m);
+      if (normalizeItemId(m.itemId) !== id || ticketKeys.has(k) || link.mssqlConsumed.has(k)) return false;
+      if (!eqStr(m.ven, line.ven) || !eqNum(m.qty, line.qty)) return false;
+      if (String(m.sku || '').toLowerCase().split(/[^a-z0-9]+/).filter(Boolean)[0] !== bed[1]) return false;
+      const text = run(m.sku, m.cover, m.grade);
+      return coverWords.every((w) => text.includes(w));
+    });
+    if (pieces.length < 2) continue;
+
+    link.jsonConsumed.add(key);
+    link.pieceKeys.push(key);
+    for (const m of pieces) {
+      link.mssqlConsumed.add(itemKey(m));
+      link.pieceKeys.push(itemKey(m));
+    }
+
+    const want = sizes(line.description);
+    const got = pieces.flatMap((m) => sizes(m.description));
+    if (want.length && got.length && !want.some((s) => got.includes(s))) {
+      pushDiff(out, 'items', `${itemLabel(line)}/description`, line.description,
+        pieces.map((m) => m.description).filter(Boolean).join(' + '));
+    }
+  }
+}
+
 function diffPackages(jsonPackages, mssqlPackages, out, link = null, mssqlItems = []) {
   const a = (jsonPackages || []).filter((p) => !p.bookedAsSingleLine);
   const b = (mssqlPackages || []).filter((p) => !(link && link.matchedRvPackages.has(p.key)));
@@ -1350,6 +1447,7 @@ function compare(jsonInvoice, mssqlRecord) {
   diffTotals(jsonInvoice.totals, mssqlRecord.totals, out, { noTaxSale: jsonInvoice.noTaxSale });
   const pkgLink = linkTicketPackageLines(jsonInvoice, mssqlRecord, out);
   linkSetLines(jsonInvoice, mssqlRecord, pkgLink);
+  linkBedLines(jsonInvoice, mssqlRecord, pkgLink, out);
   diffPackages(jsonInvoice.packages, mssqlRecord.packages, out, pkgLink, mssqlRecord.items);
   diffItems(jsonInvoice.items, mssqlRecord.items, out, pkgLink);
   const transfer = diffTransfers(jsonInvoice, mssqlRecord, out);
@@ -1364,7 +1462,9 @@ function compare(jsonInvoice, mssqlRecord) {
     // RV lines left at "NO LOC ASSGN".
     noLocation,
     // Rows the two sides account for differently but agree on, via a package.
-    packageReconciled: { jsonIds: pkgLink.jsonIds, mssqlIds: pkgLink.mssqlIds },
+    // `keys`: a bed on the Ticket and its pieces on RV (linkBedLines) — each
+    // side shows its own lines, with no "(not on this side)" for the other's.
+    packageReconciled: { jsonIds: pkgLink.jsonIds, mssqlIds: pkgLink.mssqlIds, keys: pkgLink.pieceKeys || [] },
     // Generic "*" lines matched although the two sides key them differently.
     itemPairs: pkgLink.itemPairs || [],
   };
