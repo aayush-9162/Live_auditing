@@ -237,6 +237,8 @@ function normalizeInvoice(rec) {
           if (EXCLUDE.has(String(k).toLowerCase())) { financed += toNumber(v); continue; }
           paid += toNumber(v);
         }
+        // 514.67 + 1246.55 adds up to 1761.2199999999998 as it stands.
+        paid = Math.round(paid * 100) / 100;
       } else {
         paid = toNumber(fj.amountPaid);
       }
@@ -285,7 +287,9 @@ function normalizeInvoice(rec) {
         // The Ticket pads the id out to a fixed width, and now and then a
         // stray character lands after the padding ("1193978      …      8").
         // The id is the first run of characters.
-        itemId: toStr(it.itemId).split(/\s+/)[0] || '',
+        // A catalogue number typed with the made-to-order star in front
+        // ("*3175", the miscellaneous item) is still that catalogue item.
+        itemId: (toStr(it.itemId).split(/\s+/)[0] || '').replace(/^\*(?=\d+$)/, ''),
         qty: toNumber(it.qty),
         ven: toStr(it.ven),
         sku: toStr(it.sku),
@@ -359,7 +363,7 @@ function normalizeInvoice(rec) {
           price,
           listTotal: toNumber(info.computedTotal),
           savings: toNumber(info.savings),
-          itemIds: members.map((it) => toStr(it.itemId).split(/\s+/)[0]).filter(Boolean),
+          itemIds: members.map((it) => toStr(it.itemId).split(/\s+/)[0].replace(/^\*(?=\d+$)/, '')).filter(Boolean),
         });
       }
       return out;

@@ -179,10 +179,15 @@ function compareReturn(jsonInvoice, mssqlRecord, ctx = {}) {
     if (parts.length < 2 || !model) return null;
     const pool = rvItems.map((m) => ({ id: bareId(m.itemId), ven: m.ven, words: productBag(m.sku, m.cover, m.grade) }))
       .concat(added.map((a) => ({ id: a.rvId, ven: a.ven, words: productBag(a.sku, a.cover, a.grade) })));
+    // A piece need not carry the model: "752 668/166/922/MS MS2" ends in the
+    // slats, which RV has as "MS MS2". Such a line is a piece when the set's
+    // SKU spells out the whole of it.
+    const named = new Set(alts.flatMap((a) => a.words));
     const ids = [];
     for (const part of parts) {
       const hit = pool.find((p) => p.id && !ids.includes(p.id) && eqStr(p.ven, r.ven)
-        && p.words.includes(model) && part.words.some((w) => p.words.includes(w)));
+        && part.words.some((w) => p.words.includes(w))
+        && (p.words.includes(model) || p.words.every((w) => named.has(w))));
       if (!hit) return null;
       ids.push(hit.id);
       // "C6501S(6)": six of this piece to the set.

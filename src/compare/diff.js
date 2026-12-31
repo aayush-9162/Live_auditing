@@ -130,6 +130,19 @@ function noteGivesDelivery(ticketNote, rvNote, rvDate) {
     const year = m[3] ? (m[3].length === 2 ? `20${m[3]}` : m[3]) : iso[1];
     if (year === iso[1] && Number(m[1]) === Number(iso[2]) && Number(m[2]) === Number(iso[3])) return true;
   }
+  // The date in words: "add this to customers January 22nd delivery",
+  // "deliver on the 22nd of January". A year is held to RV's when given.
+  const MONTHS = ['jan', 'feb', 'mar', 'apr', 'may', 'jun', 'jul', 'aug', 'sep', 'oct', 'nov', 'dec'];
+  const month = '(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\\.?';
+  const day = '(\\d{1,2})(?:st|nd|rd|th)?';
+  const worded = [
+    ...[...text.matchAll(new RegExp(`\\b${month}\\s+${day}\\b(?:,?\\s+(\\d{4})\\b)?`, 'gi'))].map((m) => [m[1], m[2], m[3]]),
+    ...[...text.matchAll(new RegExp(`\\b${day}\\s+(?:of\\s+)?${month}(?:,?\\s+(\\d{4})\\b)?`, 'gi'))].map((m) => [m[2], m[1], m[3]]),
+  ];
+  for (const [mon, d, year] of worded) {
+    if (MONTHS.indexOf(mon.toLowerCase()) + 1 === Number(iso[2]) && Number(d) === Number(iso[3])
+      && (!year || year === iso[1])) return true;
+  }
   // Written loosely on both sides: "deliver with sale 1317350", "Please
   // deliver rug with sale #1313780", "deliver with sale no.1313780".
   const withSale = (s) => [...String(s || '').matchAll(/\bdeliver\w*(?:\s+\w+){0,3}?\s+with\s+(?:sale\s*)?(?:no\.?|number|#)?\s*(\d{6,8})\b/gi)].map((m) => m[1]);
@@ -634,7 +647,9 @@ function itemLabel(it) {
 // Empty when RV printed the roll-up with no item number of its own (a package
 // put together at the counter prints as plain "*PKG").
 function packageBareId(key) {
-  const bare = String(key || '').replace(/^\*PKG/i, '').trim();
+  // "*PKG1216239#2" is the second print of package 1216239 on one sale: the
+  // Ticket sells two of the set on one line, RV prints the package twice.
+  const bare = String(key || '').replace(/^\*PKG/i, '').replace(/#\d+$/, '').trim();
   return /^[a-z0-9]+$/i.test(bare) ? normalizeItemId(bare) : '';
 }
 
@@ -749,6 +764,19 @@ function linkTicketPackageLines(jsonInvoice, mssqlRecord, out) {
     if (!best) continue;
     pairs.push({ pkg, line: best.line, bare: '', coverage: best.coverage, members });
     takenLines.add(best.line);
+  }
+
+  // RV printed a package more than once: that many of the set have to be on
+  // the Ticket's line.
+  const counted = new Set();
+  for (const { pkg, line, bare } of pairs) {
+    if (!bare || counted.has(line)) continue;
+    counted.add(line);
+    const copies = pairs.filter((p) => p.line === line && p.bare === bare).length;
+    if (copies > 1 && !eqNum(line.qty, copies)) {
+      pushDiff(out, 'packages', `${pkg.label || pkg.key}/qty`, line.qty, copies);
+      pkg.hasDiff = true;
+    }
   }
 
   for (const { pkg, line, bare, coverage, members } of pairs) {
@@ -880,6 +908,10 @@ function skuAlternatives(sku) {
       const first = parts[0].name;
       const words = [part.name];
       if (i && part.name.length < first.length) words.push(first.slice(0, first.length - part.name.length) + part.name);
+      // Or only the letters in front carry over: "BR21F/21H/90" is BR21F,
+      // BR21H and BR90.
+      const letters = (first.match(/^[a-z]+(?=\d)/) || [''])[0];
+      if (i && letters && /^\d/.test(part.name) && !words.includes(letters + part.name)) words.push(letters + part.name);
       out.push({ words, fromSlash: true, count: part.count });
     });
   }
@@ -1320,7 +1352,8 @@ function isGoodsAddOn(jsonInvoice, mssqlRecord, goods) {
   const lines = jsonInvoice.items || [];
   if (!lines.every((it) => (Number(it.extendedPrice) || 0) <= 0.01)) return false;
   if ((Number((jsonInvoice.totals || {}).total) || 0) > 0.01 * (lines.length + 2) + 0.001) return false;
-  return new RegExp(`\\badd(?:ed|ing|s)?\\b[^.]*\\b${saleNo}\\b`, 'i').test(String(jsonInvoice.notes || ''));
+  // "add on to sale 1317180", "please apply this to original sale 2331130".
+  return new RegExp(`\\b(?:add(?:ed|ing|s)?|appl(?:y|ied|ies|ying))\\b[^.]*\\b${saleNo}\\b`, 'i').test(String(jsonInvoice.notes || ''));
 }
 
 // What such a ticket asks of RV: each line it lists is on the sale, in at
