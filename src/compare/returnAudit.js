@@ -187,7 +187,7 @@ function compareReturn(jsonInvoice, mssqlRecord, ctx = {}) {
     for (const part of parts) {
       const hit = pool.find((p) => p.id && !ids.includes(p.id) && eqStr(p.ven, r.ven)
         && part.words.some((w) => p.words.includes(w))
-        && (p.words.includes(model) || p.words.every((w) => named.has(w))));
+        && (p.words.includes(part.model || model) || p.words.every((w) => named.has(w))));
       if (!hit) return null;
       ids.push(hit.id);
       // "C6501S(6)": six of this piece to the set.

@@ -190,7 +190,12 @@ function diffTotals(a, b, out, opts = {}) {
   // box is filled in) states none for RV to be held to; what was paid and
   // what is owed are compared above either way.
   const noTermsOnTicket = !String(a.terms || '').trim();
-  if (!noTermsOnTicket && !termsEqual(a.terms, b.terms) && !paidInFullByFinance) pushDiff(out, 'totals', 'terms', a.terms, b.terms);
+  // A Ticket left on COD can say in its note how the balance will be settled
+  // — "putting down $583.43 and financing $3000 through synchrony" — and RV
+  // books that balance on finance terms. The Ticket as a whole says the same.
+  const financedPerNote = String(a.terms || '').trim().toUpperCase() === 'COD' && termsEqual(b.terms, 'FIN')
+    && /\bfinanc(?:e|ed|ing)\b[^.]*\bsynchrony\b|\bsynchrony\b[^.]*\bfinanc(?:e|ed|ing)\b/i.test(String(opts.ticketNote || ''));
+  if (!noTermsOnTicket && !termsEqual(a.terms, b.terms) && !paidInFullByFinance && !financedPerNote) pushDiff(out, 'totals', 'terms', a.terms, b.terms);
 }
 
 // Terms codes that mean the same thing across systems. Add pairs here as
@@ -390,6 +395,25 @@ function diffItems(jsonItems, mssqlItems, out, link = null) {
     mMap.set(kj, m);
     paired(kj, km);
   }
+  // A SKU keyed one character off shares no word with the Ticket's: "F924351"
+  // against RV's "F924151". Where a leftover line has exactly one such line
+  // under the same generic id, they are the same line — paired so it shows as
+  // one line with its SKU marked, not as a line missing on each side.
+  const oneOff = (x, y) => x.length >= 5 && x.length === y.length
+    && [...x].filter((ch, i) => ch !== y[i]).length === 1;
+  const skuText = (it) => String(it.sku || '').toLowerCase().replace(/[^a-z0-9]/g, '');
+  for (const kj of looseJ) {
+    if (usedJ.has(kj)) continue;
+    const near = looseM.filter((km) => !usedM.has(km) && starOf(km) === starOf(kj)
+      && oneOff(skuText(jMap.get(kj)), skuText(mMap.get(km))));
+    if (near.length !== 1) continue;
+    usedJ.add(kj);
+    usedM.add(near[0]);
+    const m = mMap.get(near[0]);
+    mMap.delete(near[0]);
+    mMap.set(kj, m);
+    paired(kj, near[0]);
+  }
   // What is left shares nothing in the SKU. But if a generic id still has one
   // line over on each side, they are the same line keyed in differently — the
   // Ticket's "2920439" (sleeper) against RV's "PC2920438" (sofa). Pair them so
@@ -522,7 +546,9 @@ function diffItems(jsonItems, mssqlItems, out, link = null) {
         const rvWhole = [m.sku, m.cover, m.grade].filter(Boolean).join(' ');
         // RV splits its line into boxes its own way, so its side shows the
         // same boxes only when they are filled in, and the whole text if not.
-        const rvSame = only.every((part) => m[part]) ? only.map((part) => m[part]).join(' ') : rvWhole;
+        // A grade alone against a band shows the band: "21" / "G25-27".
+        const rvSame = only.every((part) => m[part]) ? only.map((part) => m[part]).join(' ')
+          : (only.length === 1 && only[0] === 'grade' && band ? band[0].toUpperCase() : rvWhole);
         pushDiff(out, 'items', `${label}/sku+cover`, only.map((part) => j[part]).join(' '), rvSame);
         out[out.length - 1].only = only;
       }
@@ -894,12 +920,27 @@ function skuAlternatives(sku) {
   // "(6)" is lifted out of the text before it is split into words, so it is
   // read as a count and not as a word "6" of the SKU.
   const text = String(sku || '').toLowerCase().replace(/([a-z0-9])\s?\((\d{1,2})\)/g, '$1#$2');
+  let afterSlash = false;
   for (const token of text.split(/[^a-z0-9/#]+/).filter(Boolean)) {
     if (!token.includes('/')) {
+      // A counted piece straight after a slash group belongs to the set, under
+      // a model of its own — the last thing the group named: "186B
+      // P4242/T4242/186 C1000S(2)" is a base and a top from series 186B and
+      // two chairs "186 C1000S". That piece comes back with its `model`.
+      const last = out[out.length - 1];
+      if (afterSlash && token.includes('#') && last && last.fromSlash) {
+        const [name, count] = token.split('#');
+        out.pop();
+        out.push({ words: [name], fromSlash: true, count: Math.max(1, Number(count) || 1), model: last.words[0] });
+        afterSlash = false;
+        continue;
+      }
+      afterSlash = false;
       // Outside a slash group the bracketed number stays an ordinary word.
       for (const word of token.split('#').filter(Boolean)) out.push({ words: [word], fromSlash: false });
       continue;
     }
+    afterSlash = true;
     const parts = token.split('/').map((p) => {
       const [name, count] = p.split('#');
       return { name, count: Math.max(1, Number(count) || 1) };
@@ -953,7 +994,7 @@ function linkSetLines(jsonInvoice, mssqlRecord, link) {
       if (!mid || ticketIds.has(mid) || link.mssqlConsumed.has(itemKey(m))) return false;
       if (!eqStr(m.ven, line.ven)) return false;
       const mw = productBag(m.sku, m.cover, m.grade);
-      return mw.includes(model) && parts.some((p) => p.words.some((w) => mw.includes(w)));
+      return parts.some((p) => mw.includes(p.model || model) && p.words.some((w) => mw.includes(w)));
     });
 
     // A piece of the set the Ticket also sells on a line of its own: a table
@@ -963,7 +1004,7 @@ function linkSetLines(jsonInvoice, mssqlRecord, link) {
     // Ticket's own line — otherwise the line is compared as it stands.
     const names = (it, part) => {
       const bag = productBag(it.sku, it.cover, it.grade);
-      return bag.includes(model) && part.words.some((w) => bag.includes(w));
+      return bag.includes(part.model || model) && part.words.some((w) => bag.includes(w));
     };
     const qtyOf = (items, k) => items.filter((it) => itemKey(it) === k)
       .reduce((n, it) => n + (Number(it.qty) || 0), 0);
@@ -985,7 +1026,8 @@ function linkSetLines(jsonInvoice, mssqlRecord, link) {
     // Most of what the Ticket calls the set must be spelled out by the pieces.
     const pieceWords = new Set(productBag(...pieces.flatMap((m) => [m.sku, m.cover, m.grade])));
     const want = alts.concat(productBag(line.cover, line.grade).map((w) => ({ words: [w] })));
-    const covered = want.filter((a) => a.words.some((w) => pieceWords.has(w))).length / want.length;
+    const sharedParts = new Set(shared.map((s) => s.part));
+    const covered = want.filter((a) => sharedParts.has(a) || a.words.some((w) => pieceWords.has(w))).length / want.length;
     if (covered < 0.6) continue;
 
     link.jsonConsumed.add(itemKey(line));
@@ -1477,7 +1519,7 @@ function compare(jsonInvoice, mssqlRecord) {
   diffCustomer(jsonInvoice.customer, mssqlRecord.customer, out);
   // pass noTaxSale flag into diffTotals so tax+total checks can be skipped
   diffDates(jsonInvoice.dates, mssqlRecord.dates, out, { ticket: jsonInvoice.notes, rv: mssqlRecord.notes });
-  diffTotals(jsonInvoice.totals, mssqlRecord.totals, out, { noTaxSale: jsonInvoice.noTaxSale });
+  diffTotals(jsonInvoice.totals, mssqlRecord.totals, out, { noTaxSale: jsonInvoice.noTaxSale, ticketNote: jsonInvoice.notes });
   const pkgLink = linkTicketPackageLines(jsonInvoice, mssqlRecord, out);
   linkSetLines(jsonInvoice, mssqlRecord, pkgLink);
   linkBedLines(jsonInvoice, mssqlRecord, pkgLink, out);
